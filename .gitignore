@@ -1,0 +1,9 @@
+dist/
+host/go.sum
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+installer/Vietnamese.isl
+*.jks
+nas/.env

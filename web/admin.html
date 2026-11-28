@@ -1,0 +1,202 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>TailDesk</title>
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="stylesheet" href="app.css">
+<style>
+  body { background: var(--bg); }
+  .wrap { max-width: 1060px; margin: 0 auto; padding: 18px 20px 30px; }
+  .grid { display: grid; grid-template-columns: 340px 1fr; gap: 16px; margin-top: 16px; }
+  @media (max-width: 860px) { .grid { grid-template-columns: 1fr; } }
+  .card { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; }
+  .card + .card { margin-top: 16px; }
+  .card h3 { margin: 0 0 12px; font-size: 14px; color: var(--muted); font-weight: 600; text-transform: uppercase; letter-spacing: .6px; }
+  .pin { font-size: 44px; font-weight: 750; letter-spacing: 6px; font-variant-numeric: tabular-nums; text-align: center; margin: 6px 0 2px;
+    background: linear-gradient(90deg, #6aa2ff, #2ee0b0); -webkit-background-clip: text; background-clip: text; color: transparent; }
+  .pin-sub { text-align: center; color: var(--muted); font-size: 12.5px; }
+  .addr { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 9px 12px; background: #0f1625; border: 1px solid var(--line); border-radius: 11px; margin-top: 8px; font-variant-numeric: tabular-nums; }
+  .addr small { color: var(--muted); display: block; font-size: 11.5px; }
+  .addr b { font-weight: 600; word-break: break-all; }
+  .copy { border: 1px solid var(--line); background: var(--card2); border-radius: 9px; padding: 6px 10px; font-size: 12.5px; flex: none; }
+  .status { display: flex; gap: 12px; align-items: center; }
+  .status .big { width: 14px; height: 14px; border-radius: 50%; background: var(--accent2); box-shadow: 0 0 0 5px #22d3a622; flex: none; }
+  .status.busy .big { background: var(--accent); box-shadow: 0 0 0 5px #4f8cff33; }
+  .status b { font-size: 17px; }
+  .status small { display: block; color: var(--muted); }
+  .list-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 10px 0; border-top: 1px solid #1d2638; }
+  .list-row:first-child { border-top: 0; }
+  .list-row small { color: var(--muted); display: block; font-size: 12px; }
+  .mini { padding: 7px 12px; min-height: 34px; font-size: 13px; border-radius: 10px; }
+  .chips { display: flex; flex-wrap: wrap; gap: 6px; }
+  .logs { max-height: 260px; overflow: auto; font: 12px/1.5 ui-monospace, Consolas, monospace; color: #aab6cc; white-space: pre-wrap; background: #0a0e16; border-radius: 10px; padding: 10px; }
+  .muted { color: var(--muted); font-size: 13px; }
+  details summary { cursor: pointer; color: var(--muted); }
+  .ts-box { display: flex; align-items: center; gap: 12px; justify-content: space-between; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="topbar">
+    <div class="brand"><img src="icons/icon.svg" width="38" height="38" alt=""><div><b>TailDesk Host</b><small id="ver">Điều khiển máy tính này từ xa</small></div></div>
+    <a class="btn ghost mini" href="/" target="_blank" title="Mở bản web để thử kết nối">Mở bản web</a>
+  </header>
+
+  <div class="grid">
+    <div>
+      <section class="card">
+        <div class="status" id="status"><span class="big"></span><div><b id="stTitle">Sẵn sàng</b><small id="stSub">Đang chờ kết nối</small></div></div>
+      </section>
+
+      <section class="card">
+        <h3>Mã ghép nối</h3>
+        <div class="pin" id="pin">––– –––</div>
+        <div class="pin-sub" id="pinSub">Nhập mã này trên điện thoại/máy tính bảng để cho phép thiết bị đó</div>
+        <div style="display:flex;justify-content:center;margin-top:10px"><button class="btn ghost mini" id="btnPin">Tạo mã mới</button></div>
+      </section>
+
+      <section class="card">
+        <h3>Địa chỉ của máy này</h3>
+        <div id="addrs" class="muted">Đang tải…</div>
+      </section>
+    </div>
+
+    <div>
+      <section class="card" id="sessCard">
+        <h3>Đang kết nối</h3>
+        <div id="sessions" class="muted">Chưa có thiết bị nào.</div>
+      </section>
+
+      <section class="card">
+        <h3>Tailscale</h3>
+        <div class="ts-box"><div id="tsInfo" class="muted">Đang kiểm tra…</div><button class="btn mini" id="btnTs">Đăng nhập Tailscale</button></div>
+        <label class="switch" style="margin-top:10px"><span>Cho phép thiết bị cùng tài khoản Tailscale vào thẳng<small>Không cần mã PIN nếu thiết bị đăng nhập cùng tài khoản với máy này</small></span><input type="checkbox" data-cfg="tailscaleAuto"></label>
+        <div class="field" style="margin-top:6px"><label>Tài khoản Tailscale khác được phép (mỗi dòng một email)</label><textarea id="logins" rows="2" placeholder="dongnghiep@congty.com"></textarea></div>
+      </section>
+
+      <section class="card">
+        <h3>Thiết bị tin cậy</h3>
+        <div id="devices" class="muted">Chưa có thiết bị nào được ghép nối.</div>
+      </section>
+
+      <section class="card">
+        <h3>Cài đặt</h3>
+        <div class="field"><label>Tên máy hiển thị</label><input type="text" id="name"></div>
+        <label class="switch"><span>Cho phép kết nối trong mạng LAN</span><input type="checkbox" data-cfg="allowLan"></label>
+        <label class="switch"><span>Cho phép kết nối qua Tailscale</span><input type="checkbox" data-cfg="allowTailscale"></label>
+        <label class="switch"><span>Truyền âm thanh</span><input type="checkbox" data-cfg="audio"></label>
+        <div class="row2" style="margin-top:10px">
+          <div class="field"><label>FPS mặc định</label><select id="defFps"><option>30</option><option>60</option><option>90</option><option>120</option><option>144</option></select></div>
+          <div class="field"><label>Bitrate mặc định (Mbps)</label><input type="number" id="defMbps" min="2" max="300"></div>
+        </div>
+        <div class="muted">Thiết bị kết nối có thể chọn chất lượng riêng; đây là giá trị khi thiết bị không chọn.</div>
+      </section>
+
+      <section class="card">
+        <h3>Phần cứng</h3>
+        <div class="list-row"><div><b>Bộ mã hoá video</b><small id="encList">–</small></div><button class="btn ghost mini" id="btnProbe">Dò lại</button></div>
+        <div class="list-row"><div><b>Màn hình</b><small id="monList">–</small></div></div>
+        <div class="list-row"><div><b>Bút cảm ứng (Windows Ink)</b><small id="penInfo">–</small></div></div>
+        <div class="list-row"><div><b>FFmpeg</b><small id="ffInfo">–</small></div></div>
+      </section>
+
+      <section class="card">
+        <details><summary>Nhật ký hoạt động</summary><div class="logs" id="logs" style="margin-top:10px"></div></details>
+      </section>
+    </div>
+  </div>
+</div>
+<div id="toast" class="toast hidden"></div>
+
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+let state = null, editing = false;
+function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.remove('hidden'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), 2500); }
+async function api(path, method = 'GET', body) {
+  const r = await fetch('/api/admin/' + path, { method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined });
+  if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Lỗi ' + r.status);
+  return r.json();
+}
+const ago = d => { const s = (Date.now() - new Date(d)) / 1000; if (s < 60) return 'vừa xong'; if (s < 3600) return Math.floor(s / 60) + ' phút trước'; if (s < 86400) return Math.floor(s / 3600) + ' giờ trước'; return Math.floor(s / 86400) + ' ngày trước'; };
+const dur = d => { const s = Math.floor((Date.now() - new Date(d)) / 1000); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; };
+function addrRow(label, value) {
+  return `<div class="addr"><div><small>${label}</small><b>${esc(value)}</b></div><button class="copy" data-copy="${esc(value)}">Chép</button></div>`;
+}
+
+function render(s) {
+  state = s;
+  $('#ver').textContent = `Phiên bản ${s.version} · cổng ${s.port}/TCP, ${s.udpPort}/UDP`;
+  $('#pin').textContent = s.pin.slice(0, 3) + ' ' + s.pin.slice(3);
+  const mins = Math.max(0, Math.round((new Date(s.pinExpires) - Date.now()) / 60000));
+  $('#pinSub').textContent = `Nhập mã này trên thiết bị muốn điều khiển. Mã tự đổi sau ${mins} phút hoặc sau khi dùng.`;
+
+  const busy = (s.sessions || []).length > 0;
+  $('#status').classList.toggle('busy', busy);
+  $('#stTitle').textContent = busy ? 'Đang được điều khiển' : 'Sẵn sàng';
+  $('#stSub').textContent = busy ? s.sessions.map(x => x.caller.name).join(', ') : (s.codecs?.length ? 'Đang chờ kết nối' : (s.probing ? 'Đang dò bộ mã hoá video…' : 'Chưa có bộ mã hoá video dùng được'));
+
+  let a = '';
+  for (const ip of s.lanIPs || []) a += addrRow('Trong mạng LAN', ip);
+  if (s.tailscale?.running) {
+    for (const ip of (s.tailscale.ips || []).filter(x => !x.includes(':'))) a += addrRow('Tailscale', ip);
+    if (s.tailscale.dnsName) a += addrRow('Tên Tailscale (MagicDNS)', s.tailscale.dnsName);
+  }
+  $('#addrs').innerHTML = a || 'Không tìm thấy địa chỉ mạng.';
+
+  $('#sessions').innerHTML = busy ? s.sessions.map(x => `
+    <div class="list-row"><div><b>${esc(x.caller.name)}</b>
+      <small>${x.caller.via === 'tailscale' ? 'Qua Tailscale' : x.caller.via === 'pin' ? 'Thiết bị đã ghép nối' : 'Máy này'} · ${esc(x.caller.ip)} · ${dur(x.since)}</small>
+      <small>${esc((x.stats.codec || '').toUpperCase())} ${x.stats.width}×${x.stats.height} · ${x.stats.fps} fps · ${(x.stats.kbps / 1000).toFixed(1)} Mbps · ${esc(x.stats.encoder)}</small></div>
+      <button class="btn danger mini" data-kick>Ngắt</button></div>`).join('') : 'Chưa có thiết bị nào.';
+
+  const t = s.tailscale || {};
+  $('#tsInfo').innerHTML = !t.installed ? 'Chưa cài Tailscale. Chạy lại bộ cài TailDesk để cài thêm.'
+    : t.running ? `<b style="color:var(--accent2)">Đã kết nối</b><br><small>${esc(t.login || '')}</small>`
+    : `Chưa đăng nhập <small>(${esc(t.state || 'không chạy')})</small>`;
+  $('#btnTs').classList.toggle('hidden', !t.installed || t.running);
+
+  $('#devices').innerHTML = (s.devices || []).length ? s.devices.map(d => `
+    <div class="list-row"><div><b>${esc(d.name)}</b><small>Ghép nối ${ago(d.created)} · dùng gần nhất ${ago(d.lastSeen)}</small></div>
+    <button class="btn ghost mini" data-del="${esc(d.id)}">Gỡ</button></div>`).join('') : 'Chưa có thiết bị nào được ghép nối.';
+
+  if (!editing) {
+    const c = s.config;
+    $('#name').value = c.name;
+    document.querySelectorAll('[data-cfg]').forEach(el => el.checked = !!c[el.dataset.cfg]);
+    $('#defFps').value = c.defaultFps;
+    $('#defMbps').value = Math.round(c.defaultKbps / 1000);
+    if (document.activeElement !== $('#logins')) $('#logins').value = (c.allowedLogins || []).join('\n');
+  }
+  $('#encList').textContent = s.probing ? 'Đang dò…' : (s.encoders || []).map(e => e.name).join(', ') || 'Không có';
+  $('#monList').innerHTML = (s.monitors || []).map(m => `${esc(m.name)}: ${m.w}×${m.h}${m.primary ? ' (chính)' : ''} – ${esc(m.gpu)}`).join('<br>') || '–';
+  $('#penInfo').textContent = s.pen ? 'Hỗ trợ lực nhấn, độ nghiêng, đầu tẩy' : 'Không hỗ trợ (cần Windows 10 1809 trở lên) – bút sẽ hoạt động như chuột';
+  $('#ffInfo').textContent = s.ffmpeg.path ? `${s.ffmpeg.version} – ${s.ffmpeg.path}` : 'Không tìm thấy! Hãy chạy lại bộ cài.';
+  const logs = $('#logs'); const atBottom = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 10;
+  logs.textContent = (s.logs || []).join('\n');
+  if (atBottom) logs.scrollTop = logs.scrollHeight;
+}
+
+async function refresh() { try { render(await api('state')); } catch (e) { $('#stTitle').textContent = 'Không đọc được trạng thái'; } }
+setInterval(refresh, 1500); refresh();
+
+document.addEventListener('click', async e => {
+  const b = e.target.closest('button'); if (!b) return;
+  if (b.dataset.copy) { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Đã chép ' + b.dataset.copy); } catch { toast(b.dataset.copy); } }
+  if (b.dataset.del && confirm('Gỡ thiết bị này? Thiết bị sẽ phải nhập lại mã PIN.')) { await api('devices/' + b.dataset.del, 'DELETE'); refresh(); }
+  if (b.hasAttribute('data-kick')) { await api('kick', 'POST'); refresh(); }
+});
+$('#btnPin').onclick = async () => { await api('pin', 'POST'); refresh(); };
+$('#btnProbe').onclick = async () => { await api('probe', 'POST'); toast('Đang dò lại bộ mã hoá…'); refresh(); };
+$('#btnTs').onclick = async () => { try { await api('tailscale-login', 'POST'); toast('Đã mở trang đăng nhập Tailscale trong trình duyệt'); } catch (e) { toast(e.message); } };
+const save = async patch => { try { await api('config', 'POST', patch); toast('Đã lưu'); } catch (e) { toast(e.message); } editing = false; refresh(); };
+document.querySelectorAll('[data-cfg]').forEach(el => el.onchange = () => save({ [el.dataset.cfg]: el.checked }));
+$('#name').onfocus = () => editing = true; $('#name').onchange = () => save({ name: $('#name').value });
+$('#defFps').onchange = () => save({ defaultFps: +$('#defFps').value });
+$('#defMbps').onfocus = () => editing = true; $('#defMbps').onchange = () => save({ defaultKbps: Math.round(+$('#defMbps').value * 1000) });
+$('#logins').onchange = () => save({ allowedLogins: $('#logins').value.split(/\s+/).filter(Boolean) });
+</script>
+</body>
+</html>

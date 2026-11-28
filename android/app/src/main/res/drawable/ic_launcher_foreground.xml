@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Biểu tượng màn hình máy tính, vẽ trong vùng an toàn 66dp của icon 108dp -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp" android:viewportWidth="512" android:viewportHeight="512">
+    <group android:scaleX="0.62" android:scaleY="0.62" android:pivotX="256" android:pivotY="256">
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="30" android:fillColor="#00000000"
+            android:pathData="M126,118 L386,118 A30,30 0 0 1 416,148 L416,300 A30,30 0 0 1 386,330 L126,330 A30,30 0 0 1 96,300 L96,148 A30,30 0 0 1 126,118 Z" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="30" android:strokeLineCap="round" android:pathData="M196,396 L316,396 M256,330 L256,396" />
+        <path android:strokeColor="#FFFFFF" android:strokeWidth="22" android:strokeLineCap="round" android:strokeLineJoin="round" android:fillColor="#00000000"
+            android:pathData="M206,206 L170,224 L206,242 M306,206 L342,224 L306,242" />
+        <path android:fillColor="#FFFFFF" android:pathData="M256,224 m-14,0 a14,14 0 1,0 28,0 a14,14 0 1,0 -28,0" />
+    </group>
+</vector>

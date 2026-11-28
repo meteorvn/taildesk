@@ -1,0 +1,228 @@
+// TailDesk Host – phần mềm điều khiển máy tính từ xa chỉ qua mạng LAN hoặc Tailscale.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"sync"
+	"time"
+
+	"github.com/pion/ice/v4"
+	"github.com/pion/webrtc/v4"
+
+	"taildesk/host/internal/platform"
+)
+
+var Version = "1.0.0"
+
+// App giữ toàn bộ trạng thái của host.
+type App struct {
+	cfg    *ConfigStore
+	pins   *pinManager
+	webDir string
+	ffmpeg string
+	ffver  string
+	udpMux ice.UDPMux
+	tray   *platform.Tray
+
+	mu       sync.Mutex
+	sessions map[string]*Session
+	encoders []Encoder
+	probing  bool
+	logs     []string
+}
+
+func (a *App) logf(format string, args ...any) {
+	line := time.Now().Format("15:04:05 ") + fmt.Sprintf(format, args...)
+	log.Println(line)
+	a.mu.Lock()
+	a.logs = append(a.logs, line)
+	if len(a.logs) > 300 {
+		a.logs = a.logs[len(a.logs)-300:]
+	}
+	a.mu.Unlock()
+}
+
+func (a *App) notify(title, msg string) {
+	if a.tray != nil {
+		a.tray.Notify(title, msg)
+	}
+}
+
+func (a *App) Encoders() []Encoder {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return append([]Encoder(nil), a.encoders...)
+}
+
+// ProbeEncoders dò lại encoder phần cứng (chạy nền, lưu kết quả vào cấu hình).
+func (a *App) ProbeEncoders(force bool) {
+	a.mu.Lock()
+	if a.probing {
+		a.mu.Unlock()
+		return
+	}
+	cfg := a.cfg.Get()
+	if !force && len(cfg.Encoders) > 0 && cfg.EncodersFFmpeg == a.ffver {
+		a.encoders = cfg.Encoders
+		a.mu.Unlock()
+		return
+	}
+	a.probing = true
+	a.mu.Unlock()
+	a.logf("Đang dò bộ mã hoá phần cứng…")
+	encs := probeEncoders(a.ffmpeg, a.logf)
+	a.mu.Lock()
+	a.encoders, a.probing = encs, false
+	a.mu.Unlock()
+	a.cfg.Update(func(c *Config) { c.Encoders, c.EncodersFFmpeg = encs, a.ffver })
+	a.logf("Codec dùng được: %v", codecsAvailable(encs))
+}
+
+func (a *App) addSession(s *Session) {
+	a.mu.Lock()
+	old := make([]*Session, 0)
+	for _, o := range a.sessions {
+		old = append(old, o)
+	}
+	a.sessions[s.ID] = s
+	a.mu.Unlock()
+	for _, o := range old {
+		o.Close("Một thiết bị khác vừa kết nối")
+	}
+	a.updateTooltip()
+}
+
+func (a *App) removeSession(s *Session, reason string) {
+	a.mu.Lock()
+	_, ok := a.sessions[s.ID]
+	delete(a.sessions, s.ID)
+	a.mu.Unlock()
+	if ok {
+		a.logf("Đã ngắt %s: %s", s.Caller.Name, reason)
+		a.notify("TailDesk", s.Caller.Name+" đã ngắt kết nối")
+	}
+	a.updateTooltip()
+}
+
+func (a *App) Sessions() []*Session {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	var out []*Session
+	for _, s := range a.sessions {
+		out = append(out, s)
+	}
+	return out
+}
+
+func (a *App) updateTooltip() {
+	if a.tray == nil {
+		return
+	}
+	n := len(a.Sessions())
+	if n == 0 {
+		a.tray.SetTooltip("TailDesk – sẵn sàng")
+	} else {
+		a.tray.SetTooltip(fmt.Sprintf("TailDesk – %d thiết bị đang điều khiển", n))
+	}
+}
+
+func (a *App) adminURL() string {
+	return fmt.Sprintf("http://127.0.0.1:%d/admin", a.cfg.Get().Port)
+}
+
+func main() {
+	webFlag := flag.String("web", "", "thư mục giao diện web (mặc định: ./web cạnh file chạy)")
+	noTray := flag.Bool("notray", false, "không hiện biểu tượng khay hệ thống")
+	openUI := flag.Bool("open", false, "mở bảng điều khiển khi khởi động")
+	flag.Parse()
+
+	platform.EnableDPIAwareness()
+	exe, _ := os.Executable()
+	exeDir := filepath.Dir(exe)
+
+	cfg := LoadConfig()
+	if !platform.SingleInstance("Global\\TailDeskHost") {
+		platform.OpenAppWindow(fmt.Sprintf("http://127.0.0.1:%d/admin", cfg.Get().Port))
+		return
+	}
+	logFile, _ := os.OpenFile(filepath.Join(configDir(), "taildesk.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+	if logFile != nil {
+		log.SetOutput(logFile)
+	}
+
+	a := &App{cfg: cfg, pins: newPinManager(), sessions: map[string]*Session{}}
+	a.webDir = *webFlag
+	if a.webDir == "" {
+		a.webDir = filepath.Join(exeDir, "web")
+	}
+	a.ffmpeg = findFFmpeg(cfg.Get().FFmpegPath)
+	a.ffver = ffmpegVersion(a.ffmpeg)
+	if a.ffmpeg == "" {
+		a.logf("CẢNH BÁO: không tìm thấy FFmpeg – hãy cài lại TailDesk")
+	} else {
+		a.logf("FFmpeg %s tại %s", a.ffver, a.ffmpeg)
+	}
+	go a.ProbeEncoders(false)
+
+	c := cfg.Get()
+	if udp, err := net.ListenUDP("udp", &net.UDPAddr{Port: c.UDPPort}); err == nil {
+		udp.SetReadBuffer(8 << 20)
+		udp.SetWriteBuffer(8 << 20)
+		a.udpMux = webrtc.NewICEUDPMux(nil, udp)
+	} else {
+		a.logf("Không mở được cổng UDP %d (%v) – dùng cổng ngẫu nhiên", c.UDPPort, err)
+	}
+
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", c.Port), Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
+	go func() {
+		a.logf("TailDesk %s đang chạy: cổng %d (HTTP) và %d (UDP)", Version, c.Port, c.UDPPort)
+		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			a.logf("Lỗi máy chủ: %v", err)
+			platform.MessageBox("TailDesk", fmt.Sprintf("Không mở được cổng %d. Có thể một chương trình khác đang dùng cổng này.\n\n%v", c.Port, err))
+			os.Exit(1)
+		}
+	}()
+
+	quit := func() {
+		for _, s := range a.Sessions() {
+			s.Close("Máy host đã tắt TailDesk")
+		}
+		time.Sleep(300 * time.Millisecond)
+		os.Exit(0)
+	}
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt)
+	go func() { <-sig; quit() }()
+
+	if *openUI {
+		go func() { time.Sleep(500 * time.Millisecond); platform.OpenAppWindow(a.adminURL()) }()
+	}
+	if *noTray {
+		select {}
+	}
+	a.tray = &platform.Tray{
+		IconPath: filepath.Join(exeDir, "taildesk.ico"),
+		Tooltip:  "TailDesk – sẵn sàng",
+		OnOpen:   func() { platform.OpenAppWindow(a.adminURL()) },
+		Items: []platform.TrayItem{
+			{Label: func() string { return "Mở TailDesk" }, OnClick: func() { platform.OpenAppWindow(a.adminURL()) }},
+			{Label: func() string { p, _ := a.pins.Current(); return "Mã ghép nối: " + p[:3] + " " + p[3:] }, Disabled: true},
+			{},
+			{Label: func() string { return "Ngắt mọi kết nối" }, OnClick: func() {
+				for _, s := range a.Sessions() {
+					s.Close("Máy host đã ngắt kết nối")
+				}
+			}},
+			{Label: func() string { return "Thoát TailDesk" }, OnClick: func() { a.tray.Quit(); quit() }},
+		},
+	}
+	a.tray.Run()
+	quit()
+}

@@ -1,0 +1,132 @@
+# TailDesk – Điều khiển máy tính Windows từ xa qua LAN / Tailscale
+
+TailDesk dùng để điều khiển máy tính Windows từ điện thoại Android, máy tính bảng, Chromebook hoặc trình duyệt.
+Kết nối **chỉ đi trong mạng nội bộ (LAN) hoặc qua Tailscale**, không qua máy chủ trung gian.
+Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng cho công việc đồ hoạ.
+
+| Thành phần | Chạy trên | File phát hành |
+|---|---|---|
+| **TailDesk Host** | Windows 10 (1809+) / 11, 64-bit | `TailDesk-Setup-x.y.z.exe` (tải FFmpeg khi cài) hoặc `…-offline.exe` |
+| **TailDesk Android** | Android 7+ và Chromebook (ứng dụng Android) | `TailDesk-Android-x.y.z.apk` |
+| **TailDesk Web** | Docker trên NAS Synology (Intel/AMD) | `TailDesk-NAS-Docker-x.y.z.zip` |
+| Web PWA | Chrome/Edge trên mọi máy, cài được như ứng dụng trên Chromebook | có sẵn trong Host và bản NAS |
+
+---
+
+## Tính năng
+
+- **Video phần cứng độ trễ thấp**: H.265 (HEVC), AV1, H.264. Hỗ trợ NVIDIA NVENC, Intel Quick Sync và AMD AMF. Máy không có GPU phù hợp sẽ dùng x264 (chạy bằng CPU).
+  - Ảnh màn hình được chụp bằng Desktop Duplication và mã hoá ngay trên GPU, không chép qua RAM (zero-copy).
+  - Chế độ **Chơi game**: preset nhanh nhất, không dùng B-frame, bộ đệm VBV khoảng 2 khung hình, client hiển thị khung hình ngay khi giải mã xong (không giữ bộ đệm).
+  - Chế độ **Đồ hoạ**: preset chất lượng cao, dùng AQ, cho phép khung I lớn để chữ và nét mảnh sắc hơn.
+  - Màu được gắn chuẩn BT.709. Tuỳ chọn **Màu chuẩn xác tuyệt đối** đổi màu bằng CPU theo đúng ma trận BT.709.
+  - Tự chọn codec theo khả năng của từng thiết bị: ưu tiên codec mà thiết bị giải mã được bằng phần cứng (⚡).
+- **Nhiều màn hình**: chuyển qua lại bằng nút 1, 2, 3… trên thanh công cụ. Mỗi màn hình tự dùng GPU đang nối với nó.
+- **Âm thanh** hệ thống (WASAPI loopback → Opus stereo, khung 10 ms).
+- **Bút stylus**: gửi lực nhấn, độ nghiêng, xoay, đầu tẩy và nút bên vào Windows Ink. Chạy được với Photoshop, Krita, Clip Studio, OneNote… Khi đang dùng bút, chạm bằng tay bị bỏ qua để tránh tì tay nhầm.
+- **Hai kiểu điều khiển cảm ứng**:
+  - *Touchpad*: kéo để di chuột, chạm để nhấp, chạm hai ngón để nhấp phải, chạm đúp rồi giữ để kéo thả.
+  - *Màn hình cảm ứng*: chạm đúng chỗ để nhấp, giữ để nhấp phải.
+  - Cả hai kiểu: kéo hai ngón để cuộn, chụm/mở hai ngón để phóng to, chạm ba ngón để mở thanh công cụ.
+- **Con trỏ đồng bộ**: client hiện đúng hình con trỏ của Windows (mũi tên, chữ I, bàn tay, con trỏ riêng của ứng dụng…).
+  - Với chuột thật, con trỏ được vẽ ngay trên máy client nên không có độ trễ.
+  - Với cảm ứng, con trỏ ảo đi theo vị trí thật trên host.
+  - *Chế độ game* khoá chuột và gửi chuyển động tương đối, phù hợp game bắn súng.
+- **Bàn phím**: dùng scan code nên phím chạy được trong game. Gõ tiếng Việt từ bàn phím ảo (Telex/VNI) được. Có thanh phím Esc/Tab/Ctrl/Alt/Win/F1–F12/Alt+Tab/Task Manager.
+- **Clipboard** văn bản chép qua lại hai chiều.
+- **Bảo mật**:
+  - Host chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10). Tường lửa Windows cũng chỉ mở cho các dải này.
+  - Thiết bị **đăng nhập cùng tài khoản Tailscale** với host được vào thẳng (host kiểm tra bằng `tailscale whois`). Thiết bị khác phải nhập **mã ghép nối 6 số**. Mã dùng một lần, tự đổi sau 10 phút, khoá tạm sau 5 lần nhập sai.
+  - Hình, tiếng và thao tác được mã hoá bằng WebRTC (DTLS-SRTP).
+
+## Cách hoạt động
+
+```
+ Android / Chromebook / Trình duyệt                       Máy Windows (TailDesk Host)
+ ┌───────────────────────────┐   HTTP :47990 (bắt tay)   ┌──────────────────────────────┐
+ │ Giao diện web (chung)     │ ────────────────────────▶ │ Go + Pion WebRTC             │
+ │  - giải mã video phần cứng│ ◀──── WebRTC UDP :47998 ─ │  FFmpeg: ddagrab → NVENC/QSV/ │
+ │  - DataChannel điều khiển │ ────── chuột/phím/bút ──▶ │          AMF → RTP           │
+ └───────────────────────────┘                           │  WASAPI → Opus               │
+            ▲                                            │  SendInput / Windows Ink     │
+            │ (bản web) giao diện + chuyển tiếp bắt tay   └──────────────────────────────┘
+   ┌────────┴────────┐
+   │ NAS (Docker)    │  Chỉ chuyển tiếp lời bắt tay. Hình và tiếng đi thẳng từ host tới trình duyệt.
+   └─────────────────┘
+```
+
+---
+
+## Hướng dẫn cài đặt
+
+### 1. Máy Windows (Host)
+1. Chạy `TailDesk-Setup-x.y.z.exe`. Bộ cài sẽ:
+   - tải FFmpeg (bộ mã hoá video, khoảng 160 MB). Bản *offline* đã có sẵn FFmpeg. Khi nâng cấp, FFmpeg đã có được giữ lại;
+   - tuỳ chọn cài Tailscale (qua winget, hoặc tải MSI chính thức);
+   - mở tường lửa cho cổng 47990/TCP và 47998/UDP, **chỉ cho LAN và Tailscale**;
+   - đăng ký TailDesk tự chạy khi đăng nhập Windows, với quyền cao để điều khiển được cả các cửa sổ cần quyền Admin.
+2. Biểu tượng TailDesk hiện ở góc phải thanh Taskbar. Bấm vào biểu tượng để mở bảng điều khiển. Bảng điều khiển có mã ghép nối, địa chỉ LAN/Tailscale, thiết bị đang kết nối, danh sách thiết bị tin cậy và các cài đặt.
+3. Gỡ cài đặt như ứng dụng thường: **Settings → Apps → TailDesk → Uninstall**. Bộ gỡ dừng TailDesk, xoá tác vụ tự chạy và quy tắc tường lửa, rồi hỏi có xoá cài đặt hay không.
+
+### 2. Android / Chromebook
+- Cài `TailDesk-Android-x.y.z.apk` (cho phép "Cài ứng dụng không rõ nguồn gốc"). Trên Chromebook, cần bật hỗ trợ ứng dụng Android hoặc chế độ nhà phát triển để cài APK.
+- Hoặc trên Chromebook: mở bản web từ NAS rồi chọn **Cài đặt ứng dụng** trong menu Chrome (PWA). Cách này cần HTTPS, xem mục NAS.
+- Bấm **Thêm máy tính** và nhập IP LAN (vd `192.168.1.20`) hoặc IP/tên Tailscale (vd `100.88.12.34`, `legion-5.tailxxxx.ts.net`).
+
+### 3. NAS Synology (Docker)
+Xem file `HUONG-DAN.txt` trong gói zip. Tóm tắt:
+1. Giải nén vào `docker/taildesk-web`.
+2. Mở **Container Manager → Dự án → Tạo**, chọn thư mục đó và dùng `docker-compose.yml` có sẵn.
+3. Mở `http://<IP-NAS>:8080`.
+4. **Khi cập nhật**: chỉ chép đè thư mục `app/` rồi khởi động lại dự án. Image nền (alpine) không phải tải lại; `.env` và `data/` được giữ nguyên.
+
+---
+
+## Build từ mã nguồn
+
+Cách dễ nhất là đẩy mã nguồn lên GitHub. Workflow `.github/workflows/build.yml` sẽ build:
+- `TailDesk-Setup-*.exe` và bản offline (trên Windows runner: Go, Inno Setup, FFmpeg);
+- `TailDesk-Android-*.apk` (Gradle, Android SDK có sẵn trên runner);
+- `TailDesk-NAS-Docker-*.zip`, kèm bước chạy thử bằng Docker.
+
+Khi tạo tag `v1.0.1`, workflow tự tạo Release với cả ba file. Muốn ký APK bằng khoá riêng, thêm các secret `ANDROID_KEYSTORE_BASE64`, `ANDROID_KEYSTORE_PASSWORD`, `ANDROID_KEY_ALIAS` và `ANDROID_KEY_PASSWORD`. Nếu không có, APK được ký bằng khoá debug, vẫn cài được.
+
+Build tay:
+```bash
+# Host (cần Go 1.23+)
+cd host
+go get github.com/pion/webrtc/v4@latest github.com/pion/ice/v4@latest github.com/pion/interceptor@latest github.com/pion/rtcp@latest github.com/pion/rtp@latest
+go mod tidy
+GOOS=windows GOARCH=amd64 go build -ldflags "-s -w -H=windowsgui" -o ../dist/host/taildesk.exe .
+# Bộ cài (trên Windows, Inno Setup 6.3+)
+iscc installer\taildesk.iss
+# NAS
+./scripts/build-nas-zip.sh
+# Android
+cd android && ./gradlew assembleRelease
+```
+
+### Cấu trúc thư mục
+```
+host/            TailDesk Host (Go). internal/platform = Windows API (thư viện chuẩn, không cần cgo)
+web/             Giao diện client dùng chung (web, NAS, Android, Chromebook) + admin.html (bảng điều khiển host)
+android/         Ứng dụng Android/ChromeOS (Kotlin, WebView + pointer capture + toàn màn hình)
+nas/             Máy chủ web cho NAS (Go) + docker-compose.yml + hướng dẫn
+installer/       Bộ cài Inno Setup
+scripts/         Script đóng gói
+```
+
+## Mẹo cho độ trễ thấp nhất
+- Máy host nên **cắm dây LAN**. Thiết bị client dùng Wi‑Fi 5 GHz/6 GHz.
+- Để **độ phân giải gốc** để GPU mã hoá trực tiếp. Thu nhỏ độ phân giải trên NVIDIA/AMD sẽ đi qua RAM và tốn CPU hơn; Intel vẫn thu nhỏ trên GPU.
+- Dùng **H.265** hoặc **AV1** nếu thiết bị có dấu ⚡ (giải mã phần cứng).
+- Qua Tailscale khi ở ngoài: đặt bitrate 5–15 Mbps. Nếu Tailscale báo kết nối "relay" (DERP) thay vì "direct", độ trễ sẽ cao hơn.
+
+## Giới hạn hiện tại
+- Màn hình bảo mật của Windows (hộp UAC, màn hình khoá, Ctrl+Alt+Del) hiện màu đen vì TailDesk chạy trong phiên người dùng. Hãy dùng nút "Task Mgr" thay cho Ctrl+Alt+Del.
+- Chưa hỗ trợ tay cầm chơi game (gamepad), truyền file và micro từ client sang host.
+- Trình duyệt chưa giải mã được video 4:4:4 qua WebRTC, nên hình luôn ở dạng 4:2:0. Để chữ nhỏ sắc nét, hãy dùng chế độ Đồ hoạ với bitrate cao.
+- Bản offline có kèm FFmpeg bản GPL. Nếu phân phối ra ngoài, cần tuân thủ giấy phép GPL của FFmpeg.
+
+## Giấy phép bên thứ ba
+Pion WebRTC (MIT), FFmpeg (GPL/LGPL – bản BtbN), AndroidX (Apache 2.0), Inno Setup.

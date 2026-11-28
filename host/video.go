@@ -1,0 +1,440 @@
+package main
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"os/exec"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/rtp"
+
+	"taildesk/host/internal/platform"
+)
+
+// StreamSettings là các lựa chọn chất lượng client gửi lên.
+type StreamSettings struct {
+	Codecs        []string `json:"codecs"` // thứ tự codec client muốn (đã lọc theo khả năng giải mã)
+	Codec         string   `json:"codec"`  // codec được chọn cuối cùng
+	FPS           int      `json:"fps"`
+	Kbps          int      `json:"kbps"`
+	Monitor       int      `json:"monitor"`
+	Mode          string   `json:"mode"` // gaming | balanced | graphics
+	MaxW          int      `json:"maxW"` // 0 = độ phân giải gốc
+	MaxH          int      `json:"maxH"`
+	Audio         bool     `json:"audio"`
+	ColorAccurate bool     `json:"colorAccurate"` // chuyển màu BT.709 bằng CPU, chính xác nhất cho đồ hoạ
+}
+
+func (s *StreamSettings) normalize(cfg Config) {
+	if s.FPS <= 0 {
+		s.FPS = cfg.DefaultFPS
+	}
+	if s.FPS > 240 {
+		s.FPS = 240
+	}
+	if s.Kbps <= 0 {
+		s.Kbps = cfg.DefaultKbps
+	}
+	if s.Kbps < 1000 {
+		s.Kbps = 1000
+	}
+	if s.Kbps > 300000 {
+		s.Kbps = 300000
+	}
+	switch s.Mode {
+	case "gaming", "balanced", "graphics":
+	default:
+		s.Mode = cfg.DefaultMode
+	}
+}
+
+// targetSize tính kích thước khung hình gửi đi (giữ tỉ lệ, số chẵn).
+func targetSize(mon platform.Monitor, s StreamSettings) (int, int, bool) {
+	w, h := mon.W, mon.H
+	if s.MaxW > 0 && s.MaxH > 0 && (w > s.MaxW || h > s.MaxH) {
+		r := minf(float64(s.MaxW)/float64(w), float64(s.MaxH)/float64(h))
+		w, h = int(float64(w)*r)&^1, int(float64(h)*r)&^1
+		return w, h, true
+	}
+	return w &^ 1, h &^ 1, w%2 != 0 || h%2 != 0
+}
+
+func minf(a, b float64) float64 {
+	if a < b {
+		return a
+	}
+	return b
+}
+
+type videoAttempt struct {
+	Enc      Encoder
+	ZeroCopy bool // khung hình ở lại trên GPU từ lúc chụp đến lúc mã hoá
+	Safe     bool // chỉ dùng tham số tối thiểu (phòng khi bản FFmpeg không nhận tham số tinh chỉnh)
+}
+
+func (a videoAttempt) String() string {
+	s := a.Enc.Name + " (qua RAM)"
+	if a.ZeroCopy {
+		s = a.Enc.Name + " (GPU trực tiếp)"
+	}
+	if a.Safe {
+		s += " [cơ bản]"
+	}
+	return s
+}
+
+func videoPlan(encs []Encoder, s StreamSettings, mon platform.Monitor) []videoAttempt {
+	var plan []videoAttempt
+	_, _, scaled := targetSize(mon, s)
+	for _, e := range encoderPlan(encs, s.Codec, mon) {
+		zc := e.Vendor == mon.Vendor && e.Vendor != "cpu" && !s.ColorAccurate
+		if zc && e.Vendor != "intel" && scaled {
+			zc = false // NVENC/AMF không tự thu nhỏ được khung d3d11 → đi qua RAM
+		}
+		if zc {
+			plan = append(plan, videoAttempt{e, true, false}, videoAttempt{e, true, true})
+		}
+		plan = append(plan, videoAttempt{e, false, false}, videoAttempt{e, false, true})
+	}
+	return plan
+}
+
+// buildVideoArgs tạo dòng lệnh FFmpeg: chụp màn hình bằng Desktop Duplication (ddagrab),
+// mã hoá phần cứng độ trễ thấp và đẩy ra RTP tới cổng nội bộ.
+func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port int) []string {
+	w, h, scaled := targetSize(mon, s)
+	args := []string{"-hide_banner", "-nostdin", "-loglevel", "warning",
+		"-init_hw_device", fmt.Sprintf("d3d11va=d3d:%d", mon.Adapter), "-filter_hw_device", "d3d"}
+	graph := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=0:dup_frames=1", mon.Output, s.FPS)
+
+	switch {
+	case a.ZeroCopy && a.Enc.Vendor == "intel":
+		args = append(args, "-init_hw_device", "qsv=qs@d3d")
+		graph += ",hwmap=derive_device=qsv,format=qsv"
+		if scaled {
+			graph += fmt.Sprintf(",scale_qsv=w=%d:h=%d:format=nv12", w, h)
+		} else {
+			graph += ",scale_qsv=format=nv12"
+		}
+	case a.ZeroCopy:
+		// NVENC/AMF nhận thẳng khung BGRA trên GPU và tự chuyển màu theo BT.709 (VUI).
+	default:
+		if a.Enc.Vendor == "intel" {
+			args = append(args, "-init_hw_device", "qsv=qs")
+		}
+		flags := "bicubic"
+		if s.Mode == "gaming" {
+			flags = "bilinear"
+		}
+		graph += fmt.Sprintf(",hwdownload,format=bgra,scale=w=%d:h=%d:flags=%s:out_color_matrix=bt709:out_range=tv,format=nv12", w, h, flags)
+	}
+	graph += "[v]"
+	args = append(args, "-filter_complex", graph, "-map", "[v]", "-c:v", a.Enc.Name)
+	if a.Safe {
+		args = append(args, safeEncoderArgs(a.Enc, s)...)
+	} else {
+		args = append(args, encoderArgs(a.Enc, s)...)
+	}
+	args = append(args, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
+	switch s.Codec {
+	case "av1":
+		args = append(args, "-strict", "experimental")
+	default:
+		args = append(args, "-bsf:v", "dump_extra=freq=keyframe")
+	}
+	args = append(args, "-an", "-sn", "-flush_packets", "1", "-f", "rtp",
+		fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1100", port))
+	return args
+}
+
+// safeEncoderArgs: chỉ bitrate, GOP và tắt B-frame – tham số mà mọi encoder đều hiểu.
+func safeEncoderArgs(e Encoder, s StreamSettings) []string {
+	b := fmt.Sprintf("%dk", s.Kbps)
+	args := []string{"-b:v", b, "-maxrate", b, "-bufsize", fmt.Sprintf("%dk", s.Kbps/4+1), "-g", fmt.Sprint(s.FPS * 4), "-bf", "0"}
+	if e.Vendor == "cpu" {
+		args = append(args, "-preset", "ultrafast", "-tune", "zerolatency", "-pix_fmt", "yuv420p")
+	}
+	return args
+}
+
+func encoderArgs(e Encoder, s StreamSettings) []string {
+	kbps := s.Kbps
+	if e.Codec == "h264" {
+		kbps = kbps * 13 / 10 // H.264 cần nhiều bitrate hơn để đạt cùng chất lượng
+	}
+	b := fmt.Sprintf("%dk", kbps)
+	// Bộ đệm VBV nhỏ (~2 khung hình) giúp khung hình không dồn cục → độ trễ thấp và đều.
+	vbvFrames := 2
+	if s.Mode == "graphics" {
+		vbvFrames = s.FPS / 4 // đồ hoạ: cho phép khung I lớn hơn để chữ và nét mảnh sắc hơn
+	}
+	buf := fmt.Sprintf("%dk", kbps*vbvFrames/s.FPS+1)
+	gop := fmt.Sprint(s.FPS * 4)
+	rate := []string{"-b:v", b, "-maxrate", b, "-bufsize", buf, "-g", gop}
+
+	switch e.Vendor {
+	case "nvidia":
+		args := []string{"-rc", "cbr", "-bf", "0", "-delay", "0"}
+		if e.Codec != "av1" {
+			args = append(args, "-forced-idr", "1")
+		}
+		switch s.Mode {
+		case "gaming":
+			args = append(args, "-preset", "p1", "-tune", "ull", "-zerolatency", "1")
+		case "balanced":
+			args = append(args, "-preset", "p4", "-tune", "ll", "-zerolatency", "1", "-spatial-aq", "1")
+		default:
+			args = append(args, "-preset", "p6", "-tune", "ll", "-spatial-aq", "1")
+			if e.Codec != "av1" {
+				args = append(args, "-aq-strength", "10")
+			}
+		}
+		if e.Codec == "h264" {
+			args = append(args, "-profile:v", "high")
+		} else if e.Codec == "h265" {
+			args = append(args, "-profile:v", "main")
+		}
+		return append(args, rate...)
+	case "intel":
+		preset := map[string]string{"gaming": "veryfast", "balanced": "faster", "graphics": "medium"}[s.Mode]
+		args := []string{"-preset", preset, "-async_depth", "1", "-low_delay_brc", "1", "-bf", "0"}
+		if e.Codec == "h264" {
+			args = append(args, "-look_ahead", "0", "-profile:v", "high")
+		}
+		return append(args, rate...)
+	case "amd":
+		usage := "ultralowlatency"
+		if e.Codec == "av1" || s.Mode == "graphics" {
+			usage = "lowlatency"
+		}
+		quality := map[string]string{"gaming": "speed", "balanced": "balanced", "graphics": "quality"}[s.Mode]
+		args := []string{"-usage", usage, "-quality", quality, "-rc", "cbr"}
+		if e.Codec != "av1" {
+			args = append(args, "-header_insertion_mode", "idr")
+		}
+		if e.Codec == "h264" {
+			args = append(args, "-bf", "0", "-profile:v", "high")
+		}
+		return append(args, rate...)
+	default: // libx264
+		preset := map[string]string{"gaming": "ultrafast", "balanced": "superfast", "graphics": "veryfast"}[s.Mode]
+		return append([]string{"-preset", preset, "-tune", "zerolatency", "-x264-params",
+			"scenecut=0:sliced-threads=1", "-pix_fmt", "yuv420p"}, rate...)
+	}
+}
+
+// ---------- Tiến trình FFmpeg + nhận gói RTP ----------
+
+// rtpRewriter giữ số thứ tự/timestamp liên tục khi encoder khởi động lại (đổi màn hình, đổi chất lượng).
+type rtpRewriter struct {
+	inited  bool
+	ssrc    uint32
+	seqOff  uint16
+	tsOff   uint32
+	lastSeq uint16
+	lastTS  uint32
+	gapTS   uint32
+}
+
+func (r *rtpRewriter) apply(p *rtp.Packet) {
+	switch {
+	case !r.inited:
+		r.inited, r.ssrc = true, p.SSRC
+	case p.SSRC != r.ssrc:
+		r.ssrc = p.SSRC
+		r.seqOff = r.lastSeq + 1 - p.SequenceNumber
+		r.tsOff = r.lastTS + r.gapTS - p.Timestamp
+	}
+	p.SequenceNumber += r.seqOff
+	p.Timestamp += r.tsOff
+	r.lastSeq, r.lastTS = p.SequenceNumber, p.Timestamp
+}
+
+// MediaPipe chạy một tiến trình FFmpeg và chuyển các gói RTP nó phát ra cho WebRTC.
+type MediaPipe struct {
+	name     string
+	ff       string
+	conn     *net.UDPConn
+	onPacket func(*rtp.Packet)
+	logf     func(string, ...any)
+	rw       rtpRewriter
+
+	mu      sync.Mutex
+	cmd     *exec.Cmd
+	gen     int64
+	lastPkt atomic.Int64 // unix nano của gói gần nhất
+	closed  bool
+	stderr  []string
+}
+
+func newMediaPipe(name, ff string, gapTS uint32, onPacket func(*rtp.Packet), logf func(string, ...any)) (*MediaPipe, error) {
+	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		return nil, err
+	}
+	conn.SetReadBuffer(8 << 20)
+	m := &MediaPipe{name: name, ff: ff, conn: conn, onPacket: onPacket, logf: logf}
+	m.rw.gapTS = gapTS
+	go m.readLoop()
+	return m, nil
+}
+
+func (m *MediaPipe) Port() int { return m.conn.LocalAddr().(*net.UDPAddr).Port }
+
+func (m *MediaPipe) readLoop() {
+	buf := make([]byte, 1600)
+	for {
+		n, _, err := m.conn.ReadFromUDP(buf)
+		if err != nil {
+			return
+		}
+		var p rtp.Packet
+		if p.Unmarshal(buf[:n]) != nil || p.PayloadType >= 72 && p.PayloadType <= 76 { // bỏ qua RTCP
+			continue
+		}
+		m.lastPkt.Store(time.Now().UnixNano())
+		m.rw.apply(&p)
+		m.onPacket(&p)
+	}
+}
+
+// Start chạy FFmpeg với tham số cho trước; stdin (nếu có) dùng cho âm thanh.
+// Trả lỗi nếu sau `wait` vẫn chưa có gói RTP nào.
+func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) error {
+	m.Stop()
+	m.mu.Lock()
+	if m.closed {
+		m.mu.Unlock()
+		return errors.New("đã đóng")
+	}
+	m.gen++
+	gen := m.gen
+	cmd := exec.Command(m.ff, args...)
+	platform.ConfigureCmd(cmd)
+	cmd.Stdin = stdin
+	errPipe, _ := cmd.StderrPipe()
+	m.stderr = nil
+	if err := cmd.Start(); err != nil {
+		m.mu.Unlock()
+		return err
+	}
+	platform.AttachKillJob(cmd.Process.Pid)
+	m.cmd = cmd
+	m.mu.Unlock()
+
+	go func() {
+		sc := bufio.NewScanner(errPipe)
+		for sc.Scan() {
+			line := sc.Text()
+			m.mu.Lock()
+			if len(m.stderr) < 30 {
+				m.stderr = append(m.stderr, line)
+			}
+			m.mu.Unlock()
+		}
+	}()
+	exited := make(chan error, 1)
+	go func() { exited <- cmd.Wait() }()
+
+	startedAt := time.Now().UnixNano()
+	deadline := time.After(wait)
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		select {
+		case err := <-exited:
+			return fmt.Errorf("FFmpeg dừng: %v – %s", err, m.lastErr())
+		case <-deadline:
+			m.Stop()
+			return fmt.Errorf("FFmpeg không xuất hình sau %v – %s", wait, m.lastErr())
+		case <-tick.C:
+			if m.lastPkt.Load() > startedAt {
+				go func() {
+					err := <-exited
+					m.mu.Lock()
+					same := m.gen == gen && !m.closed
+					m.mu.Unlock()
+					if same {
+						m.logf("%s: FFmpeg dừng bất ngờ (%v) – %s", m.name, err, m.lastErr())
+					}
+				}()
+				return nil
+			}
+		}
+	}
+}
+
+func (m *MediaPipe) lastErr() string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return strings.Join(m.stderr, " | ")
+}
+
+// Running cho biết FFmpeg có còn chạy và còn phát gói không.
+func (m *MediaPipe) Healthy(maxSilence time.Duration) bool {
+	m.mu.Lock()
+	running := m.cmd != nil && m.cmd.ProcessState == nil
+	m.mu.Unlock()
+	return running && time.Since(time.Unix(0, m.lastPkt.Load())) < maxSilence
+}
+
+func (m *MediaPipe) Stop() {
+	m.mu.Lock()
+	cmd := m.cmd
+	m.cmd = nil
+	m.gen++
+	m.mu.Unlock()
+	if cmd != nil && cmd.Process != nil {
+		cmd.Process.Kill()
+	}
+}
+
+func (m *MediaPipe) Close() {
+	m.mu.Lock()
+	m.closed = true
+	m.mu.Unlock()
+	m.Stop()
+	m.conn.Close()
+}
+
+// ---------- Âm thanh ----------
+
+// runAudio thu âm thanh hệ thống (WASAPI loopback) → FFmpeg Opus độ trễ thấp → RTP.
+func runAudio(ctx context.Context, pipe *MediaPipe, logf func(string, ...any)) {
+	for ctx.Err() == nil {
+		err := platform.CaptureLoopback(ctx, func(f platform.AudioFormat) (io.Writer, error) {
+			pr, pw := io.Pipe()
+			args := []string{"-hide_banner", "-loglevel", "warning",
+				"-f", f.FFmpegFormat(), "-ar", fmt.Sprint(f.SampleRate), "-ac", fmt.Sprint(f.Channels), "-i", "pipe:0",
+				"-af", "aresample=48000:async=1", "-ac", "2",
+				"-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "10", "-b:a", "160k",
+				"-flush_packets", "1", "-f", "rtp", fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1100", pipe.Port())}
+			go func() {
+				if err := pipe.Start(args, pr, 30*time.Second); err != nil && ctx.Err() == nil {
+					logf("Âm thanh: %v", err)
+				}
+			}()
+			go func() { <-ctx.Done(); pw.Close() }()
+			return pw, nil
+		})
+		pipe.Stop()
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			logf("Âm thanh: %v – thử lại sau 3 giây", err)
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-time.After(3 * time.Second):
+		}
+	}
+}

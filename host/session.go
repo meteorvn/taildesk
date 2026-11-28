@@ -1,0 +1,592 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"math"
+	"net"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/pion/interceptor"
+	"github.com/pion/rtcp"
+	"github.com/pion/rtp"
+	"github.com/pion/webrtc/v4"
+
+	"taildesk/host/internal/platform"
+)
+
+// Session là một phiên điều khiển từ xa đang hoạt động.
+type Session struct {
+	app      *App
+	ID       string
+	Caller   Caller
+	Started  time.Time
+	settings StreamSettings
+
+	pc    *webrtc.PeerConnection
+	video *webrtc.TrackLocalStaticRTP
+	audio *webrtc.TrackLocalStaticRTP
+	vpipe *MediaPipe
+	apipe *MediaPipe
+	inj   *platform.Injector
+
+	ctx    context.Context
+	cancel context.CancelFunc
+
+	videoMu    sync.Mutex // chỉ một lần khởi động encoder tại một thời điểm
+	mu         sync.Mutex
+	dc         *webrtc.DataChannel
+	monitors   []platform.Monitor
+	mon        platform.Monitor
+	encoder    string
+	frames     atomic.Int64
+	bytes      atomic.Int64
+	lastIDR    time.Time
+	sentShapes map[uintptr]bool
+	stats      SessionStats
+}
+
+// SessionStats được hiển thị trong bảng điều khiển của host.
+type SessionStats struct {
+	FPS     float64 `json:"fps"`
+	Kbps    float64 `json:"kbps"`
+	RTTms   float64 `json:"rttMs"`
+	Loss    float64 `json:"loss"`
+	Encoder string  `json:"encoder"`
+	Codec   string  `json:"codec"`
+	Width   int     `json:"width"`
+	Height  int     `json:"height"`
+	Monitor int     `json:"monitor"`
+}
+
+var errNoCodec = errors.New("không có codec chung giữa máy host và thiết bị này")
+
+func h264Fmtps() []string {
+	return []string{
+		"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=640c1f",
+		"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=64001f",
+		"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=42e01f",
+		"level-asymmetry-allowed=1;packetization-mode=1;profile-level-id=4d001f",
+	}
+}
+
+func (a *App) newAPI(codec string) (*webrtc.API, error) {
+	m := &webrtc.MediaEngine{}
+	fb := []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}, {Type: "ccm", Parameter: "fir"}, {Type: "goog-remb"}, {Type: "transport-cc"}}
+	pt := webrtc.PayloadType(96)
+	reg := func(mime, fmtp string) error {
+		err := m.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000, SDPFmtpLine: fmtp, RTCPFeedback: fb},
+			PayloadType:        pt,
+		}, webrtc.RTPCodecTypeVideo)
+		pt++
+		return err
+	}
+	switch codec {
+	case "h264":
+		for _, f := range h264Fmtps() {
+			if err := reg(webrtc.MimeTypeH264, f); err != nil {
+				return nil, err
+			}
+		}
+	case "h265":
+		if err := reg("video/H265", ""); err != nil {
+			return nil, err
+		}
+	case "av1":
+		if err := reg("video/AV1", ""); err != nil {
+			return nil, err
+		}
+	}
+	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
+		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1"},
+		PayloadType:        111,
+	}, webrtc.RTPCodecTypeAudio); err != nil {
+		return nil, err
+	}
+	ir := &interceptor.Registry{}
+	if err := webrtc.RegisterDefaultInterceptors(m, ir); err != nil {
+		return nil, err
+	}
+	se := webrtc.SettingEngine{}
+	cfg := a.cfg.Get()
+	se.SetIPFilter(func(ip net.IP) bool { return iceIPAllowed(cfg, ip) })
+	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	if a.udpMux != nil {
+		se.SetICEUDPMux(a.udpMux)
+	}
+	return webrtc.NewAPI(webrtc.WithMediaEngine(m), webrtc.WithInterceptorRegistry(ir), webrtc.WithSettingEngine(se)), nil
+}
+
+// chooseCodec chọn codec đầu tiên trong danh sách client mà host có encoder.
+func chooseCodec(clientPref []string, encs []Encoder) string {
+	have := map[string]bool{}
+	for _, c := range codecsAvailable(encs) {
+		have[c] = true
+	}
+	for _, c := range clientPref {
+		if have[c] {
+			return c
+		}
+	}
+	return ""
+}
+
+// StartSession tạo phiên WebRTC từ offer của client, trả về answer.
+func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s StreamSettings) (*Session, *webrtc.SessionDescription, error) {
+	cfg := a.cfg.Get()
+	s.normalize(cfg)
+	encs := a.Encoders()
+	s.Codec = chooseCodec(s.Codecs, encs)
+	if s.Codec == "" {
+		return nil, nil, errNoCodec
+	}
+	monitors, err := platform.ListMonitors()
+	if err != nil {
+		return nil, nil, err
+	}
+	if s.Monitor < 0 || s.Monitor >= len(monitors) {
+		s.Monitor = 0
+		for i, m := range monitors {
+			if m.Primary {
+				s.Monitor = i
+			}
+		}
+	}
+	api, err := a.newAPI(s.Codec)
+	if err != nil {
+		return nil, nil, err
+	}
+	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	if err != nil {
+		return nil, nil, err
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	sess := &Session{
+		app: a, ID: randomHex(6), Caller: caller, Started: time.Now(), settings: s,
+		pc: pc, inj: platform.NewInjector(), ctx: ctx, cancel: cancel,
+		monitors: monitors, mon: monitors[s.Monitor], sentShapes: map[uintptr]bool{},
+	}
+	fail := func(err error) (*Session, *webrtc.SessionDescription, error) {
+		sess.Close("lỗi khởi tạo")
+		return nil, nil, err
+	}
+
+	mime := map[string]string{"h264": webrtc.MimeTypeH264, "h265": "video/H265", "av1": "video/AV1"}[s.Codec]
+	sess.video, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}, "video", "taildesk")
+	if err != nil {
+		return fail(err)
+	}
+	vsender, err := pc.AddTrack(sess.video)
+	if err != nil {
+		return fail(err)
+	}
+	go sess.readRTCP(vsender)
+
+	if s.Audio {
+		sess.audio, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "audio", "taildesk")
+		if err != nil {
+			return fail(err)
+		}
+		asender, err := pc.AddTrack(sess.audio)
+		if err != nil {
+			return fail(err)
+		}
+		go func() {
+			buf := make([]byte, 1500)
+			for {
+				if _, _, err := asender.Read(buf); err != nil {
+					return
+				}
+			}
+		}()
+	}
+
+	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		if dc.Label() != "input" {
+			return
+		}
+		sess.mu.Lock()
+		sess.dc = dc
+		sess.mu.Unlock()
+		dc.OnOpen(func() { sess.onOpen() })
+		dc.OnMessage(func(m webrtc.DataChannelMessage) { sess.handle(m.Data) })
+	})
+	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
+		a.logf("Phiên %s (%s): %s", sess.ID, caller.Name, st.String())
+		switch st {
+		case webrtc.PeerConnectionStateFailed, webrtc.PeerConnectionStateClosed:
+			sess.Close("mất kết nối")
+		case webrtc.PeerConnectionStateDisconnected:
+			sess.inj.ReleaseAll()
+		}
+	})
+
+	if err := pc.SetRemoteDescription(offer); err != nil {
+		return fail(err)
+	}
+	answer, err := pc.CreateAnswer(nil)
+	if err != nil {
+		return fail(err)
+	}
+	gather := webrtc.GatheringCompletePromise(pc)
+	if err := pc.SetLocalDescription(answer); err != nil {
+		return fail(err)
+	}
+	select {
+	case <-gather:
+	case <-time.After(3 * time.Second):
+	}
+
+	// Khởi động bộ chụp/mã hoá hình.
+	sess.vpipe, err = newMediaPipe("Video", a.ffmpeg, 1500, func(p *rtp.Packet) {
+		if p.Marker {
+			sess.frames.Add(1)
+		}
+		sess.bytes.Add(int64(len(p.Payload) + 12))
+		sess.video.WriteRTP(p)
+	}, a.logf)
+	if err != nil {
+		return fail(err)
+	}
+	if err := sess.startVideo(); err != nil {
+		return fail(err)
+	}
+	if s.Audio {
+		sess.apipe, err = newMediaPipe("Audio", a.ffmpeg, 480, func(p *rtp.Packet) { sess.audio.WriteRTP(p) }, a.logf)
+		if err == nil {
+			go runAudio(ctx, sess.apipe, a.logf)
+		}
+	}
+	go sess.statsLoop()
+	go sess.watchdog()
+	return sess, pc.LocalDescription(), nil
+}
+
+func (s *Session) startVideo() error {
+	s.videoMu.Lock()
+	defer s.videoMu.Unlock()
+	if s.ctx.Err() != nil {
+		return s.ctx.Err()
+	}
+	s.mu.Lock()
+	mon, set := s.mon, s.settings
+	s.mu.Unlock()
+	var lastErr error
+	for _, att := range videoPlan(s.app.Encoders(), set, mon) {
+		args := buildVideoArgs(att, mon, set, s.vpipe.Port())
+		if err := s.vpipe.Start(args, nil, 6*time.Second); err != nil {
+			s.app.logf("Video %s thất bại: %v", att, err)
+			lastErr = err
+			continue
+		}
+		s.mu.Lock()
+		s.encoder = att.String()
+		s.lastIDR = time.Now()
+		s.mu.Unlock()
+		s.app.logf("Video: %s, %s %dfps %dkbps, %s", att, strings.ToUpper(set.Codec), set.FPS, set.Kbps, mon.Name)
+		return nil
+	}
+	if lastErr == nil {
+		lastErr = errors.New("không có encoder phù hợp")
+	}
+	return lastErr
+}
+
+// readRTCP đọc phản hồi từ trình duyệt. Khi trình duyệt xin khung hình chính (PLI/FIR) do mất gói
+// không phục hồi được, khởi động lại encoder (giới hạn 1 lần/4 giây) để có khung I mới.
+func (s *Session) readRTCP(sender *webrtc.RTPSender) {
+	for {
+		pkts, _, err := sender.ReadRTCP()
+		if err != nil {
+			return
+		}
+		for _, p := range pkts {
+			switch p.(type) {
+			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				s.mu.Lock()
+				due := time.Since(s.lastIDR) > 4*time.Second && time.Since(s.Started) > 3*time.Second
+				if due {
+					s.lastIDR = time.Now()
+				}
+				s.mu.Unlock()
+				if due {
+					go s.startVideo()
+				}
+			}
+		}
+	}
+}
+
+// watchdog tự khởi động lại encoder khi FFmpeg dừng (ví dụ đổi độ phân giải, màn hình UAC).
+func (s *Session) watchdog() {
+	t := time.NewTicker(2 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+			if !s.vpipe.Healthy(4 * time.Second) {
+				s.app.logf("Video bị gián đoạn – khởi động lại")
+				if ms, err := platform.ListMonitors(); err == nil {
+					s.mu.Lock()
+					s.monitors = ms
+					if s.settings.Monitor >= len(ms) {
+						s.settings.Monitor = 0
+					}
+					s.mon = ms[s.settings.Monitor]
+					s.mu.Unlock()
+					s.sendMonitors()
+				}
+				s.startVideo()
+			}
+		}
+	}
+}
+
+func (s *Session) statsLoop() {
+	t := time.NewTicker(time.Second)
+	defer t.Stop()
+	last := time.Now()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case now := <-t.C:
+			dt := now.Sub(last).Seconds()
+			last = now
+			f := float64(s.frames.Swap(0)) / dt
+			kb := float64(s.bytes.Swap(0)) * 8 / 1000 / dt
+			s.mu.Lock()
+			w, h, _ := targetSize(s.mon, s.settings)
+			s.stats = SessionStats{FPS: math.Round(f), Kbps: math.Round(kb), Encoder: s.encoder, Codec: s.settings.Codec, Width: w, Height: h, Monitor: s.settings.Monitor}
+			st := s.stats
+			s.mu.Unlock()
+			s.send("stats", st)
+		}
+	}
+}
+
+func (s *Session) Stats() SessionStats {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.stats
+}
+
+func (s *Session) send(kind string, v any) {
+	s.mu.Lock()
+	dc := s.dc
+	s.mu.Unlock()
+	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
+		return
+	}
+	b, _ := json.Marshal([]any{kind, v})
+	dc.Send(b)
+}
+
+func (s *Session) sendMonitors() {
+	s.mu.Lock()
+	w, h, _ := targetSize(s.mon, s.settings)
+	info := map[string]any{
+		"monitors": s.monitors, "current": s.settings.Monitor, "codec": s.settings.Codec,
+		"encoder": s.encoder, "width": w, "height": h, "fps": s.settings.FPS, "kbps": s.settings.Kbps,
+		"mode": s.settings.Mode, "pen": platform.PenSupported(), "host": s.app.cfg.Get().Name,
+	}
+	s.mu.Unlock()
+	s.send("hello", info)
+}
+
+func (s *Session) onOpen() {
+	s.sendMonitors()
+	s.app.notify("TailDesk", s.Caller.Name+" đã kết nối")
+	go s.cursorLoop()
+}
+
+// cursorLoop gửi vị trí và hình dạng con trỏ của host cho client (~120 lần/giây khi có thay đổi).
+func (s *Session) cursorLoop() {
+	t := time.NewTicker(8 * time.Millisecond)
+	defer t.Stop()
+	var last platform.CursorState
+	lastSent := time.Time{}
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		c := platform.GetCursor()
+		if c == last && time.Since(lastSent) < time.Second {
+			continue
+		}
+		if c.Visible && c.Handle != 0 {
+			s.mu.Lock()
+			sent := s.sentShapes[c.Handle]
+			s.sentShapes[c.Handle] = true
+			s.mu.Unlock()
+			if !sent {
+				s.send("shape", map[string]any{"id": fmt.Sprint(c.Handle), "shape": platform.GetCursorShape(c.Handle)})
+			}
+		}
+		s.mu.Lock()
+		mon := s.mon
+		s.mu.Unlock()
+		s.send("cur", []any{c.X - mon.X, c.Y - mon.Y, c.Visible, fmt.Sprint(c.Handle)})
+		last, lastSent = c, time.Now()
+	}
+}
+
+func num(v any) float64 {
+	f, _ := v.(float64)
+	return f
+}
+
+func boolv(v any) bool {
+	switch x := v.(type) {
+	case bool:
+		return x
+	case float64:
+		return x != 0
+	}
+	return false
+}
+
+// toScreen đổi toạ độ chuẩn hoá (0..1) trên màn hình đang xem sang pixel thật của Windows.
+func (s *Session) toScreen(nx, ny float64) (int, int) {
+	s.mu.Lock()
+	m := s.mon
+	s.mu.Unlock()
+	nx = math.Max(0, math.Min(1, nx))
+	ny = math.Max(0, math.Min(1, ny))
+	return m.X + int(math.Round(nx*float64(m.W-1))), m.Y + int(math.Round(ny*float64(m.H-1)))
+}
+
+// handle xử lý thông điệp điều khiển từ client: ["loại", tham số...]
+func (s *Session) handle(data []byte) {
+	var a []any
+	if json.Unmarshal(data, &a) != nil || len(a) == 0 {
+		return
+	}
+	kind, _ := a[0].(string)
+	arg := func(i int) any {
+		if i < len(a) {
+			return a[i]
+		}
+		return nil
+	}
+	switch kind {
+	case "m": // di chuyển tuyệt đối
+		x, y := s.toScreen(num(arg(1)), num(arg(2)))
+		s.inj.MoveAbs(x, y)
+	case "r": // di chuyển tương đối
+		s.inj.MoveRel(int(num(arg(1))), int(num(arg(2))))
+	case "b": // nút chuột
+		s.inj.Button(int(num(arg(1))), boolv(arg(2)))
+	case "w": // cuộn
+		s.inj.Wheel(int(num(arg(1))), int(num(arg(2))))
+	case "k": // phím
+		code, _ := arg(1).(string)
+		s.inj.KeyCode(code, boolv(arg(2)))
+	case "t": // gõ chữ Unicode
+		txt, _ := arg(1).(string)
+		s.inj.Text(txt)
+	case "p": // bút cảm ứng
+		phase, _ := arg(1).(string)
+		x, y := s.toScreen(num(arg(2)), num(arg(3)))
+		e := platform.PenEvent{Phase: phase, X: x, Y: y, Pressure: num(arg(4)), TiltX: int(num(arg(5))), TiltY: int(num(arg(6))),
+			Eraser: boolv(arg(7)), Barrel: boolv(arg(8)), Twist: int(num(arg(9)))}
+		if !s.inj.Pen(e) { // Windows quá cũ: giả lập bằng chuột
+			s.inj.MoveAbs(x, y)
+			switch phase {
+			case "down":
+				s.inj.Button(0, true)
+			case "up", "leave":
+				s.inj.Button(0, false)
+			}
+		}
+	case "release":
+		s.inj.ReleaseAll()
+	case "mon": // đổi màn hình
+		go s.switchMonitor(int(num(arg(1))))
+	case "q": // đổi chất lượng
+		b, _ := json.Marshal(arg(1))
+		var q StreamSettings
+		json.Unmarshal(b, &q)
+		s.mu.Lock()
+		if q.FPS > 0 {
+			s.settings.FPS = q.FPS
+		}
+		if q.Kbps > 0 {
+			s.settings.Kbps = q.Kbps
+		}
+		if q.Mode != "" {
+			s.settings.Mode = q.Mode
+		}
+		s.settings.ColorAccurate = q.ColorAccurate
+		s.settings.MaxW, s.settings.MaxH = q.MaxW, q.MaxH
+		s.settings.normalize(s.app.cfg.Get())
+		s.mu.Unlock()
+		go func() {
+			if err := s.startVideo(); err == nil {
+				s.sendMonitors()
+			}
+		}()
+	case "clip": // client gửi clipboard sang host
+		txt, _ := arg(1).(string)
+		platform.SetClipboard(txt)
+	case "clipget": // client lấy clipboard của host
+		s.send("clip", platform.GetClipboard())
+	case "ping":
+		s.send("pong", arg(1))
+	}
+}
+
+func (s *Session) switchMonitor(i int) {
+	ms, err := platform.ListMonitors()
+	if err != nil || i < 0 || i >= len(ms) {
+		return
+	}
+	s.mu.Lock()
+	s.monitors = ms
+	s.settings.Monitor = i
+	s.mon = ms[i]
+	m := s.mon
+	s.mu.Unlock()
+	// Đưa chuột sang màn hình mới nếu nó đang ở màn hình khác.
+	if c := platform.GetCursor(); c.X < m.X || c.Y < m.Y || c.X >= m.X+m.W || c.Y >= m.Y+m.H {
+		s.inj.MoveAbs(m.X+m.W/2, m.Y+m.H/2)
+	}
+	if err := s.startVideo(); err != nil {
+		s.app.logf("Không chuyển được sang %s: %v", m.Name, err)
+	}
+	s.sendMonitors()
+}
+
+// Close kết thúc phiên và giải phóng tài nguyên.
+func (s *Session) Close(reason string) {
+	s.mu.Lock()
+	if s.ctx.Err() != nil {
+		s.mu.Unlock()
+		return
+	}
+	s.mu.Unlock()
+	s.send("bye", reason)
+	s.cancel()
+	s.inj.ReleaseAll()
+	if s.vpipe != nil {
+		s.vpipe.Close()
+	}
+	if s.apipe != nil {
+		s.apipe.Close()
+	}
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		s.pc.Close()
+	}()
+	s.app.removeSession(s, reason)
+}

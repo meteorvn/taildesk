@@ -1,0 +1,552 @@
+// TailDesk – giao diện client (web, NAS, Android, Chromebook)
+import * as api from './api.js';
+import { Session, decodableCodecs } from './session.js';
+import { InputController, KeyboardController } from './input.js';
+
+const $ = s => document.querySelector(s);
+const VERSION = '1.0.0';
+const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
+document.body.classList.toggle('touch', isTouch);
+if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
+
+// ---------- Cài đặt ----------
+const DEFAULTS = {
+  codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
+  touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
+  colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
+};
+const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
+const saveSettings = () => api.LS.set('td.settings', settings);
+
+function resolutionLimit(r) {
+  const dpr = window.devicePixelRatio || 1;
+  switch (r) {
+    case 'fit': {
+      const a = Math.round(screen.width * dpr), b = Math.round(screen.height * dpr);
+      return [Math.max(a, b), Math.min(a, b)];
+    }
+    case '2160': return [3840, 2160];
+    case '1440': return [2560, 1440];
+    case '1080': return [1920, 1080];
+    case '720': return [1280, 720];
+    default: return [0, 0];
+  }
+}
+
+// ---------- Tiện ích giao diện ----------
+function toast(msg, ms = 3200) {
+  const t = $('#toast');
+  t.textContent = msg; t.classList.remove('hidden');
+  clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.add('hidden'), ms);
+}
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+let sheetClose = null;
+function openSheet(html, onMount) {
+  const sh = $('#sheet');
+  sh.innerHTML = html;
+  sh.classList.remove('hidden');
+  $('#sheetBackdrop').classList.remove('hidden');
+  return new Promise(resolve => {
+    sheetClose = v => { sh.classList.add('hidden'); $('#sheetBackdrop').classList.add('hidden'); sh.innerHTML = ''; sheetClose = null; resolve(v); };
+    onMount?.(sh, sheetClose);
+    sh.querySelector('[autofocus]')?.focus();
+  });
+}
+$('#sheetBackdrop').addEventListener('click', () => sheetClose?.(null));
+const closeSheet = v => sheetClose?.(v);
+
+function seg(name, options, value) {
+  return `<div class="seg" data-seg="${name}">${options.map(([v, l]) => `<button type="button" data-v="${v}" class="${String(v) === String(value) ? 'on' : ''}">${l}</button>`).join('')}</div>`;
+}
+function bindSegs(root, onChange) {
+  root.querySelectorAll('.seg').forEach(s => s.addEventListener('click', e => {
+    const b = e.target.closest('button'); if (!b) return;
+    s.querySelectorAll('button').forEach(x => x.classList.toggle('on', x === b));
+    onChange(s.dataset.seg, b.dataset.v);
+  }));
+}
+const fmtMbps = k => (k / 1000).toFixed(k < 10000 ? 1 : 0) + ' Mbps';
+
+// ================= TRANG CHỦ =================
+const PC_ICON = '<svg viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="12.5" rx="2"/><path d="M8 20.5h8M12 16.5v4"/></svg>';
+
+async function renderHome() {
+  const list = $('#hostList');
+  let hosts = [];
+  try { hosts = await api.listHosts(); } catch (e) { toast(e.message); }
+  if (!hosts.length) {
+    list.innerHTML = `<div class="empty">Chưa có máy tính nào.<br><small>Cài <b>TailDesk Host</b> trên máy Windows, sau đó bấm “Thêm máy tính” và nhập địa chỉ hiện trong bảng điều khiển của máy đó.</small></div>`;
+    return;
+  }
+  list.innerHTML = hosts.map(h => `
+    <article class="host-card" data-id="${esc(h.id)}">
+      <div class="hc-top">
+        <div class="pc-icon">${PC_ICON}</div>
+        <div style="min-width:0">
+          <div class="hc-name"><span class="dot" data-dot></span>${esc(h.name || h.address)}</div>
+          <div class="hc-addr">${esc(h.address)}:${h.port || 47990}</div>
+        </div>
+      </div>
+      <div class="hc-meta" data-meta><span class="chip">Đang kiểm tra…</span></div>
+      <div class="hc-actions">
+        <button class="btn grow" data-act="connect">Kết nối</button>
+        <button class="btn ghost hc-more" data-act="more" title="Tuỳ chọn">⋯</button>
+      </div>
+    </article>`).join('');
+  list.querySelectorAll('.host-card').forEach(card => {
+    const h = hosts.find(x => x.id === card.dataset.id);
+    card.querySelector('[data-act=connect]').onclick = () => connect(h);
+    card.querySelector('[data-act=more]').onclick = () => hostMenu(h);
+    probeCard(h, card);
+  });
+}
+
+async function probeCard(h, card) {
+  const meta = card.querySelector('[data-meta]'), dot = card.querySelector('[data-dot]');
+  try {
+    const i = await api.info(h);
+    dot.classList.add('on');
+    const chips = [];
+    const viaTs = /^100\.|\.ts\.net$|^fd7a:/i.test(h.address);
+    chips.push(`<span class="chip">${viaTs ? 'Tailscale' : 'LAN'}</span>`);
+    if (i.authorized) chips.push(`<span class="chip ok">${i.caller?.via === 'tailscale' ? 'Đã cho phép qua Tailscale' : 'Đã ghép nối'}</span>`);
+    else chips.push(`<span class="chip warn">Cần mã ghép nối</span>`);
+    if (i.busy) chips.push(`<span class="chip warn">Đang có người dùng</span>`);
+    if (i.codecs?.length) chips.push(`<span class="chip">${i.codecs.map(c => c.toUpperCase()).join(' · ')}</span>`);
+    if (i.monitors?.length > 1) chips.push(`<span class="chip">${i.monitors.length} màn hình</span>`);
+    meta.innerHTML = chips.join('');
+    if (i.name && i.name !== h.name && !h.customName) { h.name = i.name; card.querySelector('.hc-name').lastChild.textContent = i.name; api.saveHost(h).catch(() => {}); }
+  } catch (e) {
+    meta.innerHTML = `<span class="chip off">Không trực tuyến</span>`;
+  }
+}
+
+async function hostMenu(h) {
+  const act = await openSheet(`
+    <h2>${esc(h.name || h.address)}</h2><p class="sub">${esc(h.address)}:${h.port || 47990}</p>
+    <div class="menu-list">
+      <button data-v="edit">✏️ Sửa tên / địa chỉ</button>
+      <button data-v="pair">🔑 Ghép nối lại bằng mã PIN</button>
+      <button data-v="forget">🧹 Quên quyền truy cập trên thiết bị này</button>
+      <button data-v="remove" class="danger">🗑️ Xoá khỏi danh sách</button>
+    </div>`, (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => close(b.dataset.v)));
+  if (act === 'edit') editHost(h);
+  if (act === 'pair') { api.forgetToken(h); if (await pairDialog(h)) toast('Đã ghép nối'); renderHome(); }
+  if (act === 'forget') { api.forgetToken(h); toast('Đã xoá mã truy cập đã lưu'); renderHome(); }
+  if (act === 'remove') { await api.removeHost(h); renderHome(); }
+}
+
+async function editHost(h = {}) {
+  const res = await openSheet(`
+    <h2>${h.id ? 'Sửa máy tính' : 'Thêm máy tính'}</h2>
+    <p class="sub">Địa chỉ hiện trong bảng điều khiển TailDesk trên máy Windows.</p>
+    <form id="hostForm">
+      <div class="field"><label>Địa chỉ IP hoặc tên máy</label>
+        <input type="text" name="address" required autofocus inputmode="url" placeholder="192.168.1.20 hoặc may-ban.tail1234.ts.net" value="${esc(h.address || '')}">
+        <div class="hint">Trong nhà: dùng IP mạng LAN. Ở ngoài: dùng IP 100.x.x.x hoặc tên máy Tailscale (cần bật Tailscale trên thiết bị này).</div></div>
+      <div class="row2">
+        <div class="field"><label>Tên hiển thị (tuỳ chọn)</label><input type="text" name="name" value="${esc(h.customName ? h.name : '')}" placeholder="Tự lấy từ máy"></div>
+        <div class="field"><label>Cổng</label><input type="number" name="port" value="${h.port || 47990}" min="1" max="65535"></div>
+      </div>
+      <div id="formErr"></div>
+      <div class="sheet-actions"><button type="button" class="btn ghost" data-cancel>Huỷ</button><button class="btn" type="submit">Lưu</button></div>
+    </form>`, (sh, close) => {
+    sh.querySelector('[data-cancel]').onclick = () => close(null);
+    sh.querySelector('#hostForm').onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const nh = { ...h, address: f.get('address').trim(), port: +f.get('port') || 47990 };
+      const nm = f.get('name').trim();
+      if (nm) { nh.name = nm; nh.customName = true; } else { nh.customName = false; }
+      const btn = e.target.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Đang kiểm tra…';
+      try { const i = await api.info(nh); if (!nm) nh.name = i.name; }
+      catch (err) { if (!nh.name) nh.name = nh.address; toast('Chưa kết nối được – vẫn lưu lại. ' + err.message, 4500); }
+      try { close(await api.saveHost(nh)); } catch (err) { sh.querySelector('#formErr').innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; btn.textContent = 'Lưu'; }
+    };
+  });
+  if (res) renderHome();
+}
+
+async function pairDialog(h, info) {
+  return openSheet(`
+    <h2>Ghép nối với ${esc(info?.name || h.name || h.address)}</h2>
+    <p class="sub">Mở <b>TailDesk</b> trên máy tính (biểu tượng ở góc phải thanh Taskbar) và nhập mã 6 số đang hiện.
+    ${info?.tailscaleAuto ? '<br>Hoặc đăng nhập Tailscale trên thiết bị này bằng <b>cùng tài khoản</b> với máy tính để vào thẳng, không cần mã.' : ''}</p>
+    <form id="pairForm">
+      <div class="field"><input type="text" class="pin-input" name="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="7" required autofocus placeholder="••••••"></div>
+      <div class="field"><label>Tên thiết bị này</label><input type="text" name="name" value="${esc(api.deviceName())}"></div>
+      <div id="pairErr"></div>
+      <div class="sheet-actions"><button type="button" class="btn ghost" data-cancel>Huỷ</button><button class="btn" type="submit">Ghép nối</button></div>
+    </form>`, (sh, close) => {
+    sh.querySelector('[data-cancel]').onclick = () => close(false);
+    sh.querySelector('#pairForm').onsubmit = async e => {
+      e.preventDefault();
+      const f = new FormData(e.target);
+      const btn = e.target.querySelector('[type=submit]'); btn.disabled = true;
+      try {
+        api.LS.set('td.devname', f.get('name').trim());
+        await api.pair(h, f.get('pin').replace(/\D/g, ''), f.get('name').trim());
+        close(true);
+      } catch (err) {
+        sh.querySelector('#pairErr').innerHTML = `<div class="err">${esc(err.message)}</div>`;
+        btn.disabled = false;
+      }
+    };
+  });
+}
+
+// ---------- Cài đặt chung ----------
+async function settingsSheet() {
+  const { list, hw } = await decodableCodecs('auto');
+  const codecLabel = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1' }[k] + (hw[k] ? ' ⚡' : ''));
+  await openSheet(`
+    <h2>Cài đặt</h2>
+    <p class="sub">Áp dụng cho lần kết nối tiếp theo. ⚡ = thiết bị này giải mã bằng phần cứng.</p>
+    <div class="field"><label>Codec video</label>${seg('codec', [['auto', 'Tự động'], ...list.map(k => [k, codecLabel(k)])], settings.codec)}
+      <div class="hint">Tự động: ưu tiên H.265/AV1 nếu giải mã phần cứng, nếu không dùng H.264.</div></div>
+    <div class="field"><label>Mục đích</label>${seg('mode', [['gaming', '🎮 Chơi game'], ['balanced', 'Cân bằng'], ['graphics', '🎨 Đồ hoạ']], settings.mode)}
+      <div class="hint">Chơi game: trễ thấp nhất. Đồ hoạ: chữ và màu sắc nét hơn, trễ cao hơn một chút.</div></div>
+    <div class="row2">
+      <div class="field"><label>Khung hình/giây</label>${seg('fps', [[30, '30'], [60, '60'], [90, '90'], [120, '120']], settings.fps)}</div>
+      <div class="field"><label>Độ phân giải</label><select name="resolution">
+        ${[['native', 'Gốc của màn hình'], ['fit', 'Vừa màn hình thiết bị này'], ['2160', 'Tối đa 4K'], ['1440', 'Tối đa 1440p'], ['1080', 'Tối đa 1080p'], ['720', 'Tối đa 720p']].map(([v, l]) => `<option value="${v}" ${settings.resolution === v ? 'selected' : ''}>${l}</option>`).join('')}
+      </select></div>
+    </div>
+    <div class="field"><label>Bitrate</label><div class="range-row"><input type="range" name="kbps" min="2000" max="150000" step="1000" value="${settings.kbps}"><output>${fmtMbps(settings.kbps)}</output></div>
+      <div class="hint">Gợi ý: Wi‑Fi 5 GHz 20–50 Mbps · cáp LAN 50–150 Mbps · Tailscale qua Internet 5–15 Mbps.</div></div>
+    <div class="field"><label>Cảm ứng điều khiển như</label>${seg('touchMode', [['touchpad', 'Touchpad laptop'], ['touch', 'Màn hình cảm ứng']], settings.touchMode)}</div>
+    <div class="field"><label>Bút stylus</label>${seg('penMode', [['ink', 'Bút (lực nhấn, nghiêng)'], ['mouse', 'Như chuột']], settings.penMode)}
+      <div class="hint">“Bút” dùng Windows Ink: có lực nhấn cho Photoshop, Krita, Clip Studio, OneNote…</div></div>
+    <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
+    <label class="switch"><span>Âm thanh từ máy tính</span><input type="checkbox" name="audio" ${settings.audio ? 'checked' : ''}></label>
+    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
+    <label class="switch"><span>Tự toàn màn hình khi kết nối</span><input type="checkbox" name="autoFullscreen" ${settings.autoFullscreen ? 'checked' : ''}></label>
+    <label class="switch"><span>Hiện thông số kết nối</span><input type="checkbox" name="showStats" ${settings.showStats ? 'checked' : ''}></label>
+    <div class="field" style="margin-top:12px"><label>Tên thiết bị này</label><input type="text" name="devname" value="${esc(api.deviceName())}"></div>
+    <div class="sheet-actions"><button class="btn ghost" data-reset>Mặc định</button><button class="btn" data-close>Xong</button></div>`,
+  (sh, close) => {
+    bindSegs(sh, (k, v) => { settings[k] = isNaN(+v) ? v : +v; saveSettings(); });
+    sh.querySelectorAll('input[type=range]').forEach(r => r.oninput = () => {
+      settings[r.name] = +r.value; saveSettings();
+      r.nextElementSibling.textContent = r.name === 'kbps' ? fmtMbps(+r.value) : r.value + '×';
+    });
+    sh.querySelectorAll('input[type=checkbox]').forEach(c => c.onchange = () => { settings[c.name] = c.checked; saveSettings(); });
+    sh.querySelector('select[name=resolution]').onchange = e => { settings.resolution = e.target.value; saveSettings(); };
+    sh.querySelector('input[name=devname]').onchange = e => api.LS.set('td.devname', e.target.value.trim());
+    sh.querySelector('[data-close]').onclick = () => close();
+    sh.querySelector('[data-reset]').onclick = () => { Object.assign(settings, DEFAULTS); saveSettings(); close(); settingsSheet(); };
+  });
+}
+
+function helpSheet() {
+  openSheet(`
+    <h2>Hướng dẫn nhanh</h2>
+    <div class="help">
+      <h3>Kết nối lần đầu</h3>
+      <ul><li>Cài <b>TailDesk Host</b> trên máy Windows.</li>
+      <li>Bấm “Thêm máy tính”, nhập IP LAN (vd 192.168.1.20) hoặc IP/tên Tailscale của máy.</li>
+      <li>Nhập mã 6 số hiện trên máy tính – hoặc đăng nhập Tailscale cùng tài khoản để vào thẳng.</li></ul>
+      <h3>Chế độ Touchpad</h3>
+      <ul><li>Kéo 1 ngón: di chuột · Chạm: nhấp trái · Chạm 2 ngón: nhấp phải</li>
+      <li>Chạm đúp rồi giữ: kéo thả · Kéo 2 ngón: cuộn · Chụm/mở 2 ngón: phóng to</li>
+      <li>Chạm 3 ngón: hiện/ẩn thanh công cụ</li></ul>
+      <h3>Chế độ Màn hình cảm ứng</h3>
+      <ul><li>Chạm đúng chỗ để nhấp · Giữ 0,5 giây: nhấp phải · Kéo 1 ngón: kéo thả</li>
+      <li>Khi đang phóng to, kéo 2 ngón để di chuyển khung nhìn</li></ul>
+      <h3>Bút stylus</h3>
+      <ul><li>Lực nhấn, độ nghiêng, đầu tẩy và nút bên được gửi tới Windows Ink. Khi đang dùng bút, chạm bằng tay bị bỏ qua.</li></ul>
+      <h3>Bàn phím & chuột thật</h3>
+      <ul><li><b>Ctrl+Alt+Shift+M</b> thanh công cụ · <b>+S</b> thông số · <b>+Z</b> khoá/thả chuột cho game · <b>+Q</b> ngắt kết nối</li>
+      <li>Trong game bắn súng, bật “Chế độ game” để khoá chuột (di chuyển tương đối, không bị lệch).</li></ul>
+    </div>
+    <div class="sheet-actions"><button class="btn" data-close>Đã hiểu</button></div>`, (sh, close) => sh.querySelector('[data-close]').onclick = () => close());
+}
+
+// ================= PHIÊN ĐIỀU KHIỂN =================
+let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null;
+
+function setConn(title, detail = '', show = true) {
+  $('#connecting').classList.toggle('hidden', !show);
+  $('#connTitle').textContent = title;
+  $('#connDetail').textContent = detail;
+}
+
+function showView(name) {
+  $('#home').classList.toggle('hidden', name !== 'home');
+  $('#stream').classList.toggle('hidden', name !== 'stream');
+  window.TailDeskNative?.setStreaming?.(name === 'stream');
+}
+
+async function connect(h) {
+  if (session) return;
+  showView('stream');
+  setConn(`Đang kết nối tới ${h.name || h.address}…`, `${h.address}:${h.port || 47990}`);
+  if (settings.autoFullscreen) enterFullscreen();
+  let inf;
+  try { inf = await api.info(h); }
+  catch (e) { return endSession(e.message); }
+  if (!inf.authorized) {
+    const ok = await pairDialog(h, inf);
+    if (!ok) return endSession();
+    try { inf = await api.info(h); } catch (e) { return endSession(e.message); }
+    if (!inf.authorized) return endSession('Ghép nối chưa thành công');
+  }
+  if (inf.busy) {
+    const go = await openSheet(`<h2>Máy đang được điều khiển</h2><p class="sub">Một thiết bị khác đang kết nối tới ${esc(inf.name)}. Tiếp tục sẽ ngắt kết nối của thiết bị đó.</p>
+      <div class="sheet-actions"><button class="btn ghost" data-v="0">Huỷ</button><button class="btn" data-v="1">Tiếp tục</button></div>`,
+    (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => close(b.dataset.v === '1')));
+    if (!go) return endSession();
+  }
+  if (!inf.codecs?.length) return endSession('Máy host chưa sẵn sàng bộ mã hoá video. Mở TailDesk trên máy tính để kiểm tra.');
+
+  const [maxW, maxH] = resolutionLimit(settings.resolution);
+  const video = $('#video');
+  video.muted = !settings.audio;
+  session = new Session(h, { ...settings, maxW, maxH });
+  setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
+
+  input = new InputController({
+    stage: $('#stage'), viewport: $('#viewport'), video, cursorEl: $('#cursor'), hint: $('#gestureHint'), settings,
+    send: a => session?.send(a), onToggleToolbar: () => toggleToolbar(),
+  });
+  input.onLockChange = locked => $('#tbLock').classList.toggle('on', locked);
+  keyboard = new KeyboardController({
+    ime: $('#imeInput'), keybar: $('#keybar'), row1: $('#kbRow1'), rowF: $('#kbRowF'), send: a => session?.send(a),
+    shortcuts: {
+      KeyM: () => toggleToolbar(), KeyS: () => toggleStats(), KeyQ: () => endSession(), KeyF: () => toggleFullscreen(),
+      KeyZ: () => (input.locked ? input.unlockPointer() : input.lockPointer()),
+    },
+  });
+
+  session.addEventListener('open', () => {
+    setConn('', '', false);
+    input.attach(); keyboard.attach();
+    $('#stream').focus();
+    input.setMode(settings.touchMode);
+    if (isTouch) toast(settings.touchMode === 'touchpad' ? 'Chạm 3 ngón hoặc kéo thanh nhỏ phía trên để mở công cụ' : 'Kéo thanh nhỏ phía trên để mở công cụ', 3500);
+    requestWakeLock();
+  });
+  session.addEventListener('hello', e => onHello(e.detail));
+  session.addEventListener('cur', e => input.onCursor(e.detail));
+  session.addEventListener('shape', e => input.onShape(e.detail));
+  session.addEventListener('stats', e => { session.hostStats = e.detail; });
+  session.addEventListener('clientstats', () => renderStats());
+  session.addEventListener('clip', e => onClip(e.detail));
+  session.addEventListener('needunmute', () => {
+    toast('Chạm vào màn hình để bật âm thanh', 4000);
+    $('#stage').addEventListener('pointerdown', () => { video.muted = false; video.play().catch(() => {}); }, { once: true, capture: true });
+  });
+  session.addEventListener('bye', e => endSession(e.detail));
+  session.addEventListener('state', e => {
+    if (e.detail === 'disconnected') setConn('Mạng chập chờn…', 'Đang thử kết nối lại', true);
+    if (e.detail === 'connected') setConn('', '', false);
+  });
+  session.addEventListener('closed', e => endSession(e.detail));
+
+  try {
+    const res = await session.start(video);
+    setConn(`Đang kết nối tới ${inf.name}…`, `Codec ${res.codec.toUpperCase()} · đang chờ hình đầu tiên`);
+    video.addEventListener('playing', () => setConn('', '', false), { once: true });
+    setTimeout(() => { if (session && !session.closed && session.pc?.connectionState !== 'connected') session.close('Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 47998 trên máy host.'); }, 15000);
+  } catch (e) {
+    endSession(e.status === 415 ? 'Thiết bị này và máy tính không có codec chung. Thử chọn H.264 trong Cài đặt.' : e.message);
+  }
+}
+
+function onHello(h) {
+  hello = h;
+  input.setMonitor(h.monitors?.[h.current]);
+  const g = $('#monGroup');
+  g.innerHTML = '';
+  if ((h.monitors?.length || 0) > 1) {
+    h.monitors.forEach((m, i) => {
+      const b = document.createElement('button');
+      b.className = 'mon-btn' + (i === h.current ? ' on' : '');
+      b.title = `${m.name} – ${m.w}×${m.h}${m.primary ? ' (chính)' : ''} · ${m.gpu}`;
+      b.innerHTML = `${i + 1}${m.primary ? '<small>★</small>' : ''}`;
+      b.onclick = () => { session.send(['mon', i]); input.resetView(); toast(`Đang chuyển sang ${m.name}…`, 1500); };
+      g.appendChild(b);
+    });
+    g.nextElementSibling.classList.remove('hidden');
+  } else g.nextElementSibling.classList.add('hidden');
+  $('#tbMode span').textContent = settings.touchMode === 'touchpad' ? 'Touchpad' : 'Cảm ứng';
+  // Khoá hướng ngang trên điện thoại nếu màn hình máy tính nằm ngang.
+  const m = h.monitors?.[h.current];
+  if (m && isTouch) {
+    const land = m.w >= m.h;
+    if (window.TailDeskNative?.setLandscape) window.TailDeskNative.setLandscape(String(land));
+    else screen.orientation?.lock?.(land ? 'landscape' : 'portrait').catch(() => {});
+  }
+  renderStats();
+}
+
+function renderStats() {
+  const box = $('#statsBox');
+  box.classList.toggle('hidden', !settings.showStats);
+  if (!settings.showStats || !session) return;
+  const c = session.stats || {}, hs = session.hostStats || {};
+  const f = (v, d = 0) => v == null || isNaN(v) ? '–' : (+v).toFixed(d);
+  box.textContent = [
+    `${(c.codec || '').toUpperCase()} ${c.w || '?'}×${c.h || '?'} · ${f(c.fps)} fps`,
+    `Bitrate ${f((c.kbps || 0) / 1000, 1)} Mbps · mất gói ${f(c.loss, 1)}%`,
+    `Mạng ${c.net || '?'} · RTT ${f(c.rttMs, 1)} ms`,
+    `Giải mã ${f(c.decodeMs, 1)} ms${c.hw ? ' (phần cứng)' : c.hw === false ? ' (phần mềm)' : ''} · đệm ${f(c.jitterMs, 1)} ms`,
+    `Độ trễ ước tính ≈ ${f(c.latencyMs)} ms`,
+    `Host: ${hs.encoder || hello?.encoder || '?'} · ${f(hs.fps)} fps`,
+  ].join('\n');
+}
+function toggleStats() { settings.showStats = !settings.showStats; saveSettings(); $('#tbStats').classList.toggle('on', settings.showStats); renderStats(); }
+
+function endSession(reason) {
+  if (endSession.busy) return;
+  endSession.busy = true;
+  try { doEndSession(reason); } finally { endSession.busy = false; }
+}
+function doEndSession(reason) {
+  if (sheetClose) closeSheet(null);
+  if (session && !session.closed) session.close(reason);
+  session = null;
+  input?.detach(); keyboard?.detach(); keyboard?.hideSoft();
+  input = null; keyboard = null; hello = null;
+  const v = $('#video'); v.srcObject = null;
+  $('#toolbar').classList.add('hidden');
+  $('#statsBox').classList.add('hidden');
+  $('#cursor').style.display = 'none';
+  $('#viewport').style.transform = '';
+  wakeLock?.release?.().catch(() => {}); wakeLock = null;
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+  screen.orientation?.unlock?.();
+  window.TailDeskNative?.setLandscape?.(null);
+  showView('home');
+  if (reason) toast(reason, 5000);
+  renderHome();
+}
+
+// ---------- Thanh công cụ ----------
+function toggleToolbar(force) {
+  const tb = $('#toolbar');
+  const show = force ?? tb.classList.contains('hidden');
+  tb.classList.toggle('hidden', !show);
+  $('#toolHandle').classList.toggle('hidden', show);
+  clearTimeout(tbTimer);
+  if (show) tbTimer = setTimeout(() => toggleToolbar(false), 6000);
+}
+$('#toolHandle').addEventListener('click', () => toggleToolbar(true));
+$('#toolbar').addEventListener('pointerdown', () => { clearTimeout(tbTimer); tbTimer = setTimeout(() => toggleToolbar(false), 6000); });
+$('#stage').addEventListener('pointerdown', () => { if (!$('#toolbar').classList.contains('hidden')) toggleToolbar(false); }, true);
+
+$('#tbExit').onclick = () => endSession();
+$('#tbStats').onclick = () => toggleStats();
+$('#tbFull').onclick = () => toggleFullscreen();
+$('#tbKeyboard').onclick = () => { keyboard?.toggleSoft(); toggleToolbar(false); };
+$('#tbLock').onclick = () => { toggleToolbar(false); input?.locked ? input.unlockPointer() : input?.lockPointer(); };
+$('#tbMode').onclick = () => {
+  settings.touchMode = settings.touchMode === 'touchpad' ? 'touch' : 'touchpad'; saveSettings();
+  input?.setMode(settings.touchMode);
+  $('#tbMode span').textContent = settings.touchMode === 'touchpad' ? 'Touchpad' : 'Cảm ứng';
+};
+$('#tbQuality').onclick = () => qualitySheet();
+$('#tbClip').onclick = () => clipSheet();
+$('#btnCancelConn').onclick = () => endSession();
+
+function qualitySheet() {
+  toggleToolbar(false);
+  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate };
+  const apply = () => {
+    const [maxW, maxH] = resolutionLimit(s.resolution);
+    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate }]);
+    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate }); saveSettings();
+    toast('Đang áp dụng…', 1500);
+  };
+  openSheet(`
+    <h2>Chất lượng hình</h2><p class="sub">Đang dùng ${esc((hello?.codec || '').toUpperCase())} · ${esc(hello?.encoder || '')} · ${hello?.width}×${hello?.height}</p>
+    <div class="field"><label>Mục đích</label>${seg('mode', [['gaming', '🎮 Chơi game'], ['balanced', 'Cân bằng'], ['graphics', '🎨 Đồ hoạ']], s.mode)}</div>
+    <div class="field"><label>Khung hình/giây</label>${seg('fps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [144, '144']], s.fps)}</div>
+    <div class="field"><label>Độ phân giải</label>${seg('resolution', [['native', 'Gốc'], ['fit', 'Vừa máy này'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p']], s.resolution)}</div>
+    <div class="field"><label>Bitrate</label><div class="range-row"><input type="range" min="2000" max="150000" step="1000" value="${s.kbps}"><output>${fmtMbps(s.kbps)}</output></div></div>
+    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn</small></span><input type="checkbox" ${s.colorAccurate ? 'checked' : ''}></label>
+    <div class="sheet-actions"><button class="btn ghost" data-close>Đóng</button><button class="btn" data-apply>Áp dụng</button></div>`,
+  (sh, close) => {
+    bindSegs(sh, (k, v) => { s[k] = v; });
+    const r = sh.querySelector('input[type=range]');
+    r.oninput = () => { s.kbps = +r.value; r.nextElementSibling.textContent = fmtMbps(s.kbps); };
+    sh.querySelector('input[type=checkbox]').onchange = e => { s.colorAccurate = e.target.checked; };
+    sh.querySelector('[data-close]').onclick = () => close();
+    sh.querySelector('[data-apply]').onclick = () => { apply(); close(); };
+  });
+}
+
+let clipWaiting = null;
+function clipSheet() {
+  toggleToolbar(false);
+  openSheet(`
+    <h2>Clipboard</h2><p class="sub">Chép văn bản qua lại giữa thiết bị này và máy tính.</p>
+    <div class="field"><textarea id="clipText" rows="5" placeholder="Dán văn bản cần gửi vào đây"></textarea></div>
+    <div class="sheet-actions">
+      <button class="btn subtle" data-get>⬇ Lấy từ máy tính</button>
+      <button class="btn" data-send>⬆ Gửi sang máy tính</button>
+    </div>
+    <div class="sheet-actions" style="margin-top:8px"><button class="btn ghost" data-close>Đóng</button></div>`,
+  async (sh, close) => {
+    const ta = sh.querySelector('#clipText');
+    try { const t = await navigator.clipboard.readText(); if (t) ta.value = t; } catch {}
+    sh.querySelector('[data-send]').onclick = () => { session?.send(['clip', ta.value]); toast('Đã gửi – nhấn Ctrl+V trên máy tính để dán'); close(); };
+    sh.querySelector('[data-get]').onclick = () => { clipWaiting = ta; session?.send(['clipget']); };
+    sh.querySelector('[data-close]').onclick = () => close();
+  });
+}
+async function onClip(text) {
+  if (clipWaiting) { clipWaiting.value = text; clipWaiting = null; }
+  try { await navigator.clipboard.writeText(text); toast('Đã chép nội dung từ máy tính vào clipboard'); } catch {}
+}
+
+// ---------- Toàn màn hình, giữ màn hình sáng ----------
+async function enterFullscreen() {
+  if (window.TailDeskNative) return; // app Android tự toàn màn hình
+  try {
+    if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
+    await navigator.keyboard?.lock?.(); // bắt cả phím Win, Alt+Tab, Esc (Chrome/Chromebook)
+  } catch {}
+}
+function toggleFullscreen() { document.fullscreenElement ? document.exitFullscreen().catch(() => {}) : enterFullscreen(); }
+document.addEventListener('fullscreenchange', () => { $('#tbFull').classList.toggle('on', !!document.fullscreenElement); setTimeout(() => input?.applyView(), 100); });
+async function requestWakeLock() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && session) requestWakeLock();
+  if (document.visibilityState === 'hidden') { keyboard?.releaseAll(); session?.send(['release']); }
+});
+
+// ---------- Cầu nối với app Android ----------
+window.tdBack = () => {
+  if (sheetClose) { closeSheet(null); return true; }
+  if (keyboard && !$('#keybar').classList.contains('hidden')) { keyboard.hideSoft(); return true; }
+  if (session) { toggleToolbar(true); return true; }
+  return false;
+};
+window.tdNativeRel = (dx, dy) => input?.nativeRel(dx, dy);
+window.tdNativeButton = (b, down) => session?.send(['b', b, down ? 1 : 0]);
+window.tdNativeWheel = (dx, dy) => session?.send(['w', Math.round(dx), Math.round(dy)]);
+window.tdNativeKey = (code, down) => session?.send(['k', code, down ? 1 : 0]);
+window.tdNativeCaptureLost = () => { if (input) { input.locked = false; input.renderCursor(); $('#tbLock').classList.remove('on'); } };
+
+// ================= KHỞI ĐỘNG =================
+$('#btnAdd').onclick = () => editHost();
+$('#btnSettings').onclick = () => settingsSheet();
+$('#btnHelp').onclick = e => { e.preventDefault(); helpSheet(); };
+$('#verLabel').textContent = 'TailDesk ' + VERSION;
+$('#tbStats').classList.toggle('on', settings.showStats);
+
+(async () => {
+  await api.detectEnv();
+  $('#envLabel').textContent = api.env.native ? 'Ứng dụng Android / Chromebook' : api.env.mode === 'nas' ? 'Bản web trên NAS' : api.env.selfHost ? 'Mở trực tiếp từ máy tính' : 'Bản web';
+  renderHome();
+  // Liên kết nhanh: ?add=ip[:port]&name=… (dùng từ bảng điều khiển của host)
+  const q = new URLSearchParams(location.search);
+  if (q.get('add')) {
+    const [addr, port] = q.get('add').split(/:(?=\d+$)/);
+    history.replaceState(null, '', location.pathname);
+    editHost({ address: addr, port: +port || 47990, name: q.get('name') || '' });
+  }
+  if ('serviceWorker' in navigator && isSecureContext && !api.env.native) navigator.serviceWorker.register('sw.js').catch(() => {});
+})();

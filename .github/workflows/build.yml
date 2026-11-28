@@ -1,0 +1,156 @@
+# Build toàn bộ TailDesk: bộ cài Windows, APK Android/ChromeOS, gói Docker cho NAS.
+# Chạy khi push lên nhánh main, khi tạo tag v* (tự tạo Release), hoặc bấm tay ở tab Actions.
+name: Build TailDesk
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+env:
+  GO_VERSION: "1.24"
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      v: ${{ steps.v.outputs.v }}
+    steps:
+      - id: v
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "v=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
+          else echo "v=1.0.0" >> $GITHUB_OUTPUT; fi
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    env:
+      TAILDESK_VERSION: ${{ needs.version.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+
+      - name: Lấy thư viện WebRTC (pion)
+        working-directory: host
+        run: |
+          go get github.com/pion/webrtc/v4@latest github.com/pion/ice/v4@latest github.com/pion/interceptor@latest github.com/pion/rtcp@latest github.com/pion/rtp@latest
+          go mod tidy
+
+      - name: Kiểm tra & build taildesk.exe
+        working-directory: host
+        run: |
+          go vet ./... 2>&1 | Select-String -NotMatch "possible misuse of unsafe.Pointer"
+          go test ./...
+          go build -trimpath -ldflags "-s -w -H=windowsgui -X main.Version=$env:TAILDESK_VERSION" -o ..\dist\host\taildesk.exe .
+
+      - name: Cài Inno Setup + gói tiếng Việt
+        run: |
+          choco install innosetup -y --no-progress
+          Invoke-WebRequest "https://raw.githubusercontent.com/jrsoftware/issrc/main/Files/Languages/Unofficial/Vietnamese.isl" -OutFile installer\Vietnamese.isl
+        continue-on-error: true
+
+      - name: Bộ cài (tải FFmpeg khi cài)
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" installer\taildesk.iss'
+
+      - name: Tải FFmpeg cho bản offline
+        run: |
+          $names = "ffmpeg-n9.0-latest-win64-gpl-9.0.zip","ffmpeg-n8.1-latest-win64-gpl-8.1.zip","ffmpeg-master-latest-win64-gpl.zip"
+          foreach ($n in $names) {
+            try { Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$n" -OutFile ff.zip; break } catch { Write-Host "Không có $n" }
+          }
+          Expand-Archive ff.zip -DestinationPath ffx -Force
+          New-Item -ItemType Directory -Force dist\ffmpeg | Out-Null
+          Get-ChildItem ffx -Recurse -Filter ffmpeg.exe | Select-Object -First 1 | Copy-Item -Destination dist\ffmpeg\ffmpeg.exe
+          dist\ffmpeg\ffmpeg.exe -hide_banner -version | Select-Object -First 1
+
+      - name: Bộ cài offline (kèm FFmpeg)
+        run: '& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" /DOFFLINE installer\taildesk.iss'
+
+      - name: Kiểm tra nhanh host (khởi động, API, dò encoder)
+        run: |
+          Copy-Item dist\ffmpeg\ffmpeg.exe dist\host\ffmpeg.exe
+          Copy-Item -Recurse web dist\host\web
+          $p = Start-Process dist\host\taildesk.exe -ArgumentList "--notray" -PassThru
+          Start-Sleep 8
+          $i = Invoke-RestMethod http://127.0.0.1:47990/api/info
+          $i | ConvertTo-Json
+          if ($i.app -ne "taildesk") { throw "Host không phản hồi" }
+          Stop-Process $p
+        continue-on-error: true
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TailDesk-Windows
+          path: |
+            dist/TailDesk-Setup-*.exe
+            dist/host/taildesk.exe
+
+  android:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      TAILDESK_VERSION: ${{ needs.version.outputs.v }}
+      TAILDESK_BUILD: ${{ github.run_number }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+      ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+      ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "17" }
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Khoá ký APK (nếu đã cấu hình secret ANDROID_KEYSTORE_BASE64)
+        env:
+          KS: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > $RUNNER_TEMP/release.jks; echo "ANDROID_KEYSTORE_FILE=$RUNNER_TEMP/release.jks" >> $GITHUB_ENV; fi
+      - name: Build APK
+        working-directory: android
+        run: |
+          chmod +x gradlew
+          ./gradlew --no-daemon assembleRelease
+          cp app/build/outputs/apk/release/app-release.apk ../TailDesk-Android-$TAILDESK_VERSION.apk
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TailDesk-Android
+          path: TailDesk-Android-*.apk
+
+  nas:
+    needs: version
+    runs-on: ubuntu-latest
+    env:
+      TAILDESK_VERSION: ${{ needs.version.outputs.v }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with: { go-version: "${{ env.GO_VERSION }}" }
+      - run: ./scripts/build-nas-zip.sh
+      - name: Thử chạy bằng Docker
+        run: |
+          mkdir t && cd t && unzip -q ../dist/TailDesk-NAS-Docker-*.zip && cd taildesk-web
+          docker compose up -d && sleep 5
+          curl -fsS http://127.0.0.1:8080/nas/health && curl -fsS http://127.0.0.1:8080/ | grep -q TailDesk
+          docker compose down
+      - uses: actions/upload-artifact@v4
+        with:
+          name: TailDesk-NAS-Docker
+          path: dist/TailDesk-NAS-Docker-*.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [windows, android, nas]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: out, merge-multiple: true }
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            out/**/TailDesk-Setup-*.exe
+            out/**/TailDesk-Android-*.apk
+            out/**/TailDesk-NAS-Docker-*.zip

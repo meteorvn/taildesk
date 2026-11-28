@@ -1,0 +1,315 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"net"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/pion/webrtc/v4"
+
+	"taildesk/host/internal/platform"
+)
+
+func writeJSON(w http.ResponseWriter, code int, v any) {
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	w.WriteHeader(code)
+	json.NewEncoder(w).Encode(v)
+}
+
+func errJSON(w http.ResponseWriter, code int, msg string) {
+	writeJSON(w, code, map[string]string{"error": msg})
+}
+
+func (a *App) routes() http.Handler {
+	mux := http.NewServeMux()
+
+	// --- API công khai (LAN/Tailscale) ---
+	mux.HandleFunc("GET /api/info", a.handleInfo)
+	mux.HandleFunc("POST /api/pair", a.handlePair)
+	mux.HandleFunc("POST /api/session", a.handleSession)
+
+	// --- API quản trị: chỉ từ chính máy host ---
+	mux.HandleFunc("GET /api/admin/state", a.admin(a.handleAdminState))
+	mux.HandleFunc("POST /api/admin/config", a.admin(a.handleAdminConfig))
+	mux.HandleFunc("POST /api/admin/pin", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		a.pins.Regenerate()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("DELETE /api/admin/devices/{id}", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		a.cfg.Update(func(c *Config) {
+			var keep []Device
+			for _, d := range c.Devices {
+				if d.ID != id {
+					keep = append(keep, d)
+				}
+			}
+			c.Devices = keep
+		})
+		for _, s := range a.Sessions() {
+			if s.Caller.DeviceID == id {
+				s.Close("Thiết bị đã bị gỡ khỏi danh sách tin cậy")
+			}
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/admin/kick", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		for _, s := range a.Sessions() {
+			s.Close("Máy host đã ngắt kết nối")
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/admin/probe", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		go a.ProbeEncoders(true)
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/admin/tailscale-login", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		if err := ts.StartLogin(); err != nil {
+			errJSON(w, 400, "Chưa cài Tailscale trên máy này")
+			return
+		}
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("GET /admin", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		http.ServeFile(w, r, filepath.Join(a.webDir, "admin.html"))
+	}))
+
+	// --- Giao diện client web ---
+	files := http.FileServer(http.Dir(a.webDir))
+	mux.Handle("GET /", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "admin.html") {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-cache")
+		files.ServeHTTP(w, r)
+	}))
+
+	return a.guard(mux)
+}
+
+// guard: chặn mọi kết nối không đến từ LAN/Tailscale, thêm CORS cho client web chạy trên NAS.
+func (a *App) guard(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !networkAllowed(a.cfg.Get(), remoteIP(r)) {
+			http.Error(w, "TailDesk chỉ nhận kết nối từ mạng nội bộ hoặc Tailscale", http.StatusForbidden)
+			return
+		}
+		h := w.Header()
+		h.Set("Access-Control-Allow-Origin", "*")
+		h.Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-TailDesk-Proxy")
+		h.Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+		h.Set("Access-Control-Allow-Private-Network", "true")
+		h.Set("X-Content-Type-Options", "nosniff")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+}
+
+func (a *App) admin(h http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		ip := remoteIP(r)
+		if ip == nil || !ip.IsLoopback() || r.Header.Get("X-TailDesk-Proxy") != "" {
+			http.Error(w, "Chỉ mở được trên chính máy host", http.StatusForbidden)
+			return
+		}
+		// Chống trang web lạ gọi API quản trị qua trình duyệt (DNS rebinding / CSRF).
+		if host, _, _ := net.SplitHostPort(r.Host); host != "127.0.0.1" && host != "localhost" && host != "[::1]" && host != "::1" {
+			http.Error(w, "Host không hợp lệ", http.StatusForbidden)
+			return
+		}
+		if o := r.Header.Get("Origin"); o != "" && !strings.HasPrefix(o, "http://127.0.0.1") && !strings.HasPrefix(o, "http://localhost") {
+			http.Error(w, "Origin không hợp lệ", http.StatusForbidden)
+			return
+		}
+		h(w, r)
+	}
+}
+
+func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
+	cfg := a.cfg.Get()
+	caller, ok := a.authorize(r)
+	resp := map[string]any{
+		"app": "taildesk", "version": Version, "id": cfg.HostID, "name": cfg.Name,
+		"authorized": ok, "tailscaleAuto": cfg.TailscaleAuto,
+	}
+	if ok {
+		resp["caller"] = caller
+		resp["codecs"] = codecsAvailable(a.Encoders())
+		if ms, err := platform.ListMonitors(); err == nil {
+			resp["monitors"] = ms
+		}
+		resp["busy"] = len(a.Sessions()) > 0
+		resp["pen"] = platform.PenSupported()
+		resp["defaults"] = map[string]any{"fps": cfg.DefaultFPS, "kbps": cfg.DefaultKbps, "mode": cfg.DefaultMode, "audio": cfg.Audio}
+	}
+	writeJSON(w, 200, resp)
+}
+
+func (a *App) handlePair(w http.ResponseWriter, r *http.Request) {
+	var req struct{ PIN, Name string }
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 4096)).Decode(&req) != nil {
+		errJSON(w, 400, "Yêu cầu không hợp lệ")
+		return
+	}
+	ip := remoteIP(r).String()
+	ok, blocked := a.pins.Check(ip, req.PIN)
+	if blocked {
+		errJSON(w, 429, "Nhập sai quá nhiều lần. Vui lòng thử lại sau 1 phút.")
+		return
+	}
+	if !ok {
+		errJSON(w, 401, "Mã ghép nối không đúng hoặc đã hết hạn")
+		return
+	}
+	name := strings.TrimSpace(req.Name)
+	if name == "" {
+		name = "Thiết bị " + ip
+	}
+	if len(name) > 60 {
+		name = name[:60]
+	}
+	token := randomHex(32)
+	dev := Device{ID: randomHex(6), Name: name, TokenHash: hashToken(token), Created: time.Now(), LastSeen: time.Now()}
+	a.cfg.Update(func(c *Config) { c.Devices = append(c.Devices, dev) })
+	a.logf("Đã ghép nối thiết bị mới: %s (%s)", name, ip)
+	a.notify("TailDesk", "Đã ghép nối: "+name)
+	writeJSON(w, 200, map[string]string{"token": token, "deviceId": dev.ID, "host": a.cfg.Get().Name, "hostId": a.cfg.Get().HostID})
+}
+
+func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
+	caller, ok := a.authorize(r)
+	if !ok {
+		errJSON(w, 401, "Thiết bị chưa được cho phép. Hãy ghép nối bằng mã PIN hoặc đăng nhập cùng tài khoản Tailscale.")
+		return
+	}
+	var req struct {
+		Offer    webrtc.SessionDescription `json:"offer"`
+		Settings StreamSettings            `json:"settings"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&req) != nil {
+		errJSON(w, 400, "Yêu cầu không hợp lệ")
+		return
+	}
+	if a.ffmpeg == "" {
+		errJSON(w, 500, "Máy host thiếu FFmpeg. Hãy chạy lại bộ cài TailDesk.")
+		return
+	}
+	if len(a.Encoders()) == 0 {
+		a.ProbeEncoders(false)
+	}
+	sess, answer, err := a.StartSession(*caller, req.Offer, req.Settings)
+	if err != nil {
+		a.logf("Không tạo được phiên cho %s: %v", caller.Name, err)
+		code := 500
+		if errors.Is(err, errNoCodec) {
+			code = 415
+		}
+		errJSON(w, code, err.Error())
+		return
+	}
+	a.addSession(sess)
+	a.logf("%s đã kết nối (%s, %s)", caller.Name, caller.Via, caller.IP)
+	writeJSON(w, 200, map[string]any{"answer": answer, "codec": sess.settings.Codec, "session": sess.ID})
+}
+
+func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
+	cfg := a.cfg.Get()
+	pin, exp := a.pins.Current()
+	var sess []map[string]any
+	for _, s := range a.Sessions() {
+		sess = append(sess, map[string]any{"id": s.ID, "caller": s.Caller, "since": s.Started, "stats": s.Stats()})
+	}
+	devs := make([]map[string]any, 0)
+	for _, d := range cfg.Devices {
+		devs = append(devs, map[string]any{"id": d.ID, "name": d.Name, "created": d.Created, "lastSeen": d.LastSeen})
+	}
+	mons, _ := platform.ListMonitors()
+	a.mu.Lock()
+	logs := append([]string(nil), a.logs...)
+	probing := a.probing
+	a.mu.Unlock()
+	var ips []string
+	if addrs, err := net.InterfaceAddrs(); err == nil {
+		for _, ad := range addrs {
+			if n, ok := ad.(*net.IPNet); ok && (isLANIP(n.IP) && n.IP.To4() != nil) {
+				ips = append(ips, n.IP.String())
+			}
+		}
+	}
+	exe, _ := os.Executable()
+	writeJSON(w, 200, map[string]any{
+		"version": Version, "name": cfg.Name, "pin": pin, "pinExpires": exp,
+		"tailscale": ts.Status(), "lanIPs": ips, "port": cfg.Port, "udpPort": cfg.UDPPort,
+		"sessions": sess, "devices": devs, "monitors": mons,
+		"encoders": a.Encoders(), "codecs": codecsAvailable(a.Encoders()), "probing": probing,
+		"ffmpeg": map[string]string{"path": a.ffmpeg, "version": a.ffver},
+		"config": map[string]any{
+			"name": cfg.Name, "allowLan": cfg.AllowLAN, "allowTailscale": cfg.AllowTailscale,
+			"tailscaleAuto": cfg.TailscaleAuto, "allowedLogins": cfg.AllowedLogins,
+			"defaultFps": cfg.DefaultFPS, "defaultKbps": cfg.DefaultKbps, "defaultMode": cfg.DefaultMode, "audio": cfg.Audio,
+		},
+		"pen": platform.PenSupported(), "logs": logs, "exe": exe,
+	})
+}
+
+func (a *App) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
+	var req struct {
+		Name           *string   `json:"name"`
+		AllowLAN       *bool     `json:"allowLan"`
+		AllowTailscale *bool     `json:"allowTailscale"`
+		TailscaleAuto  *bool     `json:"tailscaleAuto"`
+		AllowedLogins  *[]string `json:"allowedLogins"`
+		DefaultFPS     *int      `json:"defaultFps"`
+		DefaultKbps    *int      `json:"defaultKbps"`
+		DefaultMode    *string   `json:"defaultMode"`
+		Audio          *bool     `json:"audio"`
+	}
+	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req) != nil {
+		errJSON(w, 400, "Dữ liệu không hợp lệ")
+		return
+	}
+	a.cfg.Update(func(c *Config) {
+		if req.Name != nil && strings.TrimSpace(*req.Name) != "" {
+			c.Name = strings.TrimSpace(*req.Name)
+		}
+		if req.AllowLAN != nil {
+			c.AllowLAN = *req.AllowLAN
+		}
+		if req.AllowTailscale != nil {
+			c.AllowTailscale = *req.AllowTailscale
+		}
+		if req.TailscaleAuto != nil {
+			c.TailscaleAuto = *req.TailscaleAuto
+		}
+		if req.AllowedLogins != nil {
+			c.AllowedLogins = nil
+			for _, l := range *req.AllowedLogins {
+				if l = strings.TrimSpace(l); l != "" {
+					c.AllowedLogins = append(c.AllowedLogins, l)
+				}
+			}
+		}
+		if req.DefaultFPS != nil && *req.DefaultFPS > 0 {
+			c.DefaultFPS = *req.DefaultFPS
+		}
+		if req.DefaultKbps != nil && *req.DefaultKbps >= 1000 {
+			c.DefaultKbps = *req.DefaultKbps
+		}
+		if req.DefaultMode != nil {
+			c.DefaultMode = *req.DefaultMode
+		}
+		if req.Audio != nil {
+			c.Audio = *req.Audio
+		}
+	})
+	writeJSON(w, 200, map[string]bool{"ok": true})
+}

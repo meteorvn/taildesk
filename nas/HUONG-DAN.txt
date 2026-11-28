@@ -1,0 +1,44 @@
+TAILDESK WEB TRÊN NAS SYNOLOGY (chip Intel/AMD 64-bit)
+=====================================================
+
+Trang web này giúp mở TailDesk từ bất kỳ trình duyệt nào (máy tính, Chromebook,
+máy tính bảng) mà không cần cài ứng dụng. NAS chỉ làm nhiệm vụ hiển thị giao diện
+và chuyển lời "bắt tay" tới máy tính. Hình ảnh và âm thanh đi thẳng từ máy tính tới
+trình duyệt, không đi qua NAS.
+
+CÀI LẦN ĐẦU
+1. Mở File Station, vào thư mục "docker" (tạo mới nếu chưa có).
+2. Tải file zip này lên thư mục "docker" và giải nén (chuột phải → Giải nén → "Giải nén vào đây").
+   Sẽ có thư mục docker/taildesk-web chứa: docker-compose.yml, .env, app/, data/
+   (Nếu không thấy file .env: bật "Hiện tệp ẩn" trong cài đặt File Station.)
+3. (Tuỳ chọn) Mở file .env bằng Text Editor để đổi cổng hoặc đặt mật khẩu.
+4. Mở Container Manager → Dự án → Tạo
+     - Tên dự án: taildesk-web
+     - Đường dẫn: docker/taildesk-web
+     - Nguồn: "Sử dụng docker-compose.yml có sẵn"
+   Bấm Tiếp → Xong. Lần đầu NAS tải image alpine (khoảng 3 MB).
+5. Mở trình duyệt: http://<IP-của-NAS>:8080
+   Bấm "Thêm máy tính" và nhập IP LAN hoặc IP Tailscale của máy Windows.
+
+CẬP NHẬT PHIÊN BẢN MỚI
+1. Container Manager → Dự án → taildesk-web → Dừng.
+2. Giải nén bản mới, chỉ chép đè thư mục "app" (KHÔNG cần chép .env và data).
+3. Bấm Khởi động. Không phải build lại, không tải lại image, danh sách máy và
+   cài đặt vẫn giữ nguyên.
+
+DÙNG QUA TAILSCALE (khi ở ngoài)
+- Cài gói Tailscale trên NAS (Trung tâm gói → Tailscale) và đăng nhập.
+- Mở: http://<IP-Tailscale-của-NAS>:8080
+- Thiết bị đang dùng cũng phải bật Tailscale để hình ảnh đi thẳng tới máy tính.
+
+MUỐN DÙNG HTTPS (để dùng clipboard và bắt phím Win/Alt+Tab trong trình duyệt)
+- Cách 1: DSM → Bảng điều khiển → Cổng đăng nhập → Nâng cao → Proxy ngược:
+  tạo mục https://taildesk.<tên-miền-của-bạn> → http://localhost:8080
+- Cách 2 (Tailscale): trên NAS chạy  tailscale serve --bg 8080
+  rồi mở https://<tên-NAS>.<tailnet>.ts.net
+
+BẢO MẬT
+- Trang web chỉ nhận truy cập từ mạng nội bộ (192.168.x.x, 10.x.x.x, 172.16–31.x.x)
+  và Tailscale (100.64.0.0/10).
+- Mỗi trình duyệt phải nhập mã ghép nối 6 số hiện trên máy tính trong lần đầu.
+- Không nên mở cổng 8080 ra Internet trên router.

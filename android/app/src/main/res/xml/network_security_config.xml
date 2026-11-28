@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- TailDesk chỉ kết nối tới máy trong mạng LAN/Tailscale qua http; nội dung hình ảnh được mã hoá bởi WebRTC (DTLS-SRTP). -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

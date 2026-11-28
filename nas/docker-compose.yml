@@ -1,0 +1,29 @@
+# TailDesk Web cho Synology (Container Manager → Dự án → Tạo → chọn thư mục này).
+# Cách cập nhật: chép đè thư mục "app" bằng bản mới rồi Dừng → Khởi động lại dự án.
+# Không cần build lại, không tải lại image: cài đặt (.env) và dữ liệu (data/) được giữ nguyên.
+services:
+  taildesk-web:
+    image: alpine:3.20            # image nền ~3 MB, chỉ tải một lần
+    container_name: taildesk-web
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      DATA_DIR: /data
+      WEB_DIR: /app/web
+      PORT: "8080"
+    # Chạy bản chương trình trong thư mục app/ (chép ra /tmp để luôn có quyền thực thi)
+    command: ["sh", "-c", "cp /app/taildesk-nas /tmp/taildesk-nas && chmod +x /tmp/taildesk-nas && exec /tmp/taildesk-nas"]
+    ports:
+      - "${WEB_PORT:-8080}:8080"
+    volumes:
+      - ./app:/app:ro     # chương trình + giao diện web (thay khi cập nhật)
+      - ./data:/data      # danh sách máy tính (giữ nguyên khi cập nhật)
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8080/nas/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    deploy:
+      resources:
+        limits:
+          memory: 128M

@@ -1,0 +1,532 @@
+// Điều khiển: chuột, bàn phím, cảm ứng (Touchpad / Màn hình cảm ứng), bút stylus, con trỏ đồng bộ.
+
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
+const now = () => performance.now();
+
+// Hình con trỏ Windows chuẩn (vẽ lại bằng SVG) cho các con trỏ hệ thống.
+const svgCursor = (body, hx, hy, w = 24, h = 24) => ({
+  png: 'data:image/svg+xml;utf8,' + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" width="${w}" height="${h}" viewBox="0 0 ${w} ${h}">${body}</svg>`), hx, hy, w, h,
+});
+const ARROW = '<path d="M2 1v17l4.2-4.1 2.9 6.6 2.6-1.1-2.9-6.5H15z" fill="#fff" stroke="#000" stroke-width="1.2" stroke-linejoin="round"/>';
+export const BUILTIN = {
+  default: svgCursor(ARROW, 2, 1),
+  text: svgCursor('<path d="M8 3h3m3 0h-3m0 0v18m-3 0h3m3 0h-3" stroke="#fff" stroke-width="3.5" fill="none"/><path d="M8 3h3m3 0h-3m0 0v18m-3 0h3m3 0h-3" stroke="#000" stroke-width="1.4" fill="none"/>', 11, 12),
+  pointer: svgCursor('<path d="M8 2.5c1 0 1.8.8 1.8 1.8v6.3l1-.2c.9 0 1.6.6 1.7 1.4.5-.5 1.2-.6 1.9-.4.6.3 1 .8 1.1 1.4.6-.3 1.3-.3 1.9.1.6.4.9 1 .9 1.7v3.6c0 2.6-2.1 4.7-4.7 4.7h-2.2c-1.6 0-3-.8-3.9-2.1L3.6 14c-.5-.8-.3-1.8.5-2.3.7-.4 1.6-.3 2.1.3l.9 1V4.3c0-1 .8-1.8 1.8-1.8z" fill="#fff" stroke="#000" stroke-width="1.2"/>', 8, 2),
+  crosshair: svgCursor('<path d="M12 2v20M2 12h20" stroke="#fff" stroke-width="3"/><path d="M12 2v20M2 12h20" stroke="#000" stroke-width="1.2"/>', 12, 12),
+  move: svgCursor('<path d="M12 2l3 3h-2v6h6V9l3 3-3 3v-2h-6v6h2l-3 3-3-3h2v-6H5v2l-3-3 3-3v2h6V5H9z" fill="#fff" stroke="#000"/>', 12, 12),
+  'ew-resize': svgCursor('<path d="M2 12l5-5v3h10V7l5 5-5 5v-3H7v3z" fill="#fff" stroke="#000"/>', 12, 12),
+  'ns-resize': svgCursor('<path d="M12 2l5 5h-3v10h3l-5 5-5-5h3V7H7z" fill="#fff" stroke="#000"/>', 12, 12),
+  'nwse-resize': svgCursor('<path d="M4 4h7l-2.5 2.5 9 9L20 13v7h-7l2.5-2.5-9-9L4 11z" fill="#fff" stroke="#000"/>', 12, 12),
+  'nesw-resize': svgCursor('<path d="M20 4v7l-2.5-2.5-9 9L11 20H4v-7l2.5 2.5 9-9L13 4z" fill="#fff" stroke="#000"/>', 12, 12),
+  wait: svgCursor('<circle cx="12" cy="12" r="8" fill="none" stroke="#000" stroke-width="4"/><circle cx="12" cy="12" r="8" fill="none" stroke="#4f8cff" stroke-width="2.4" stroke-dasharray="30 20"/>', 12, 12),
+  'not-allowed': svgCursor('<circle cx="12" cy="12" r="8" fill="#fff" stroke="#c00" stroke-width="3"/><path d="M6.5 6.5l11 11" stroke="#c00" stroke-width="3"/>', 12, 12),
+  help: svgCursor(ARROW + '<text x="15" y="22" font-size="11" font-weight="bold" fill="#fff" stroke="#000" stroke-width=".6">?</text>', 2, 1),
+};
+BUILTIN.progress = BUILTIN.wait;
+
+export class InputController {
+  constructor({ stage, viewport, video, cursorEl, hint, settings, send, onToggleToolbar }) {
+    Object.assign(this, { stage, viewport, video, cursorEl, hint, settings, send, onToggleToolbar });
+    this.mode = settings.touchMode || 'touchpad'; // touchpad | touch
+    this.mon = { w: 1920, h: 1080 };
+    this.zoom = 1; this.tx = 0; this.ty = 0;
+    this.host = { x: 0.5, y: 0.5, visible: true, id: '' };
+    this.pred = { x: 0.5, y: 0.5, t: 0 }; // vị trí con trỏ dự đoán (touchpad)
+    this.shapes = {};
+    this.touches = new Map();
+    this.lastPen = 0;
+    this.locked = false;
+    this.pendingMove = null;
+    this.wheelAcc = { x: 0, y: 0 };
+    this.lastInputType = 'mouse';
+    this.cursorImg = document.createElement('img');
+    cursorEl.appendChild(this.cursorImg);
+    this._h = {};
+  }
+
+  // ---------- Hình học ----------
+  // Khung hiển thị thật của video (đã trừ viền đen) trong toạ độ màn hình client.
+  contentRect() {
+    const r = this.video.getBoundingClientRect();
+    const vw = this.video.videoWidth || this.mon.w, vh = this.video.videoHeight || this.mon.h;
+    const s = Math.min(r.width / vw, r.height / vh);
+    const w = vw * s, h = vh * s;
+    return { left: r.left + (r.width - w) / 2, top: r.top + (r.height - h) / 2, width: w, height: h };
+  }
+  // Khung video trong toạ độ nội bộ của #viewport (chưa phóng to).
+  localRect() {
+    const W = this.viewport.clientWidth, H = this.viewport.clientHeight;
+    const vw = this.video.videoWidth || this.mon.w, vh = this.video.videoHeight || this.mon.h;
+    const s = Math.min(W / vw, H / vh);
+    return { left: (W - vw * s) / 2, top: (H - vh * s) / 2, width: vw * s, height: vh * s };
+  }
+  toNorm(cx, cy) {
+    const r = this.contentRect();
+    return { x: clamp((cx - r.left) / r.width, 0, 1), y: clamp((cy - r.top) / r.height, 0, 1), inside: cx >= r.left && cy >= r.top && cx <= r.left + r.width && cy <= r.top + r.height };
+  }
+
+  applyView() {
+    const W = this.stage.clientWidth, H = this.stage.clientHeight;
+    this.zoom = clamp(this.zoom, 1, 6);
+    if (this.zoom === 1) { this.tx = 0; this.ty = 0; }
+    this.tx = clamp(this.tx, W - W * this.zoom, 0);
+    this.ty = clamp(this.ty, H - H * this.zoom, 0);
+    this.viewport.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.zoom})`;
+    this.renderCursor();
+  }
+  resetView() { this.zoom = 1; this.applyView(); }
+
+  // Khi phóng to, tự trượt khung nhìn để con trỏ luôn nằm trong màn hình.
+  followCursor(nx, ny) {
+    if (this.zoom <= 1) return;
+    const lr = this.localRect();
+    const px = (lr.left + nx * lr.width) * this.zoom + this.tx;
+    const py = (lr.top + ny * lr.height) * this.zoom + this.ty;
+    const W = this.stage.clientWidth, H = this.stage.clientHeight, m = 60;
+    if (px < m) this.tx += m - px; else if (px > W - m) this.tx -= px - (W - m);
+    if (py < m) this.ty += m - py; else if (py > H - m) this.ty -= py - (H - m);
+    this.applyView();
+  }
+
+  // ---------- Con trỏ đồng bộ ----------
+  setMonitor(m) { if (m) this.mon = { w: m.w, h: m.h }; }
+  onShape({ id, shape }) { this.shapes[id] = shape; if (id === this.host.id) this.renderCursor(); }
+  onCursor([x, y, visible, id]) {
+    const nx = x / this.mon.w, ny = y / this.mon.h;
+    const inside = nx >= 0 && ny >= 0 && nx <= 1 && ny <= 1;
+    const changed = id !== this.host.id || visible !== this.host.visible;
+    this.host = { x: nx, y: ny, visible: visible && inside, id };
+    // Touchpad: đồng bộ lại vị trí dự đoán khi người dùng không chạm (host có thể tự di chuyển chuột).
+    if (now() - this.pred.t > 250) { this.pred.x = clamp(nx, 0, 1); this.pred.y = clamp(ny, 0, 1); }
+    if (changed) this.updateLocalCursorStyle();
+    this.renderCursor();
+  }
+  shape() {
+    const s = this.shapes[this.host.id];
+    if (!s) return BUILTIN.default;
+    if (s.css) return BUILTIN[s.css] || BUILTIN.default;
+    return s;
+  }
+  // Chuột thật: hiện con trỏ máy client nhưng mang hình dạng của con trỏ trên host → không có độ trễ.
+  updateLocalCursorStyle() {
+    const useLocal = this.lastInputType === 'mouse' && !this.locked;
+    this.stage.parentElement.classList.toggle('local-cursor', false);
+    if (!useLocal) { this.stage.style.cursor = 'none'; return; }
+    if (!this.host.visible) { this.stage.style.cursor = 'none'; return; }
+    const s = this.shapes[this.host.id];
+    if (!s || s.css) this.stage.style.cursor = s?.css || 'default';
+    else this.stage.style.cursor = `url("${s.png}") ${s.hx} ${s.hy}, default`;
+  }
+  renderCursor() {
+    const overlay = this.lastInputType !== 'mouse' || this.locked;
+    if (!overlay || !this.host.visible) { this.cursorEl.style.display = 'none'; return; }
+    const useLocalPred = this.lastInputType === 'touch' && this.mode === 'touchpad';
+    const p = useLocalPred ? this.pred : this.host;
+    const lr = this.localRect();
+    const s = this.shape();
+    const k = Math.max(lr.width / this.mon.w, 0.75 / this.zoom) * (s.png?.startsWith('data:image/svg') ? 1.15 : 1);
+    this.cursorEl.style.display = 'block';
+    this.cursorEl.style.transform = `translate(${lr.left + p.x * lr.width}px, ${lr.top + p.y * lr.height}px)`;
+    const img = this.cursorImg;
+    if (img.dataset.src !== s.png) { img.src = s.png; img.dataset.src = s.png; }
+    img.style.width = (s.w || 24) * k + 'px';
+    img.style.height = (s.h || 24) * k + 'px';
+    img.style.left = -(s.hx || 0) * k + 'px';
+    img.style.top = -(s.hy || 0) * k + 'px';
+  }
+
+  showHint(t, ms = 900) {
+    this.hint.textContent = t;
+    this.hint.classList.remove('hidden');
+    clearTimeout(this._hintT);
+    this._hintT = setTimeout(() => this.hint.classList.add('hidden'), ms);
+  }
+
+  setInputType(t) {
+    if (t === this.lastInputType) return;
+    this.lastInputType = t;
+    document.body.classList.toggle('has-mouse', t === 'mouse' || document.body.classList.contains('has-mouse'));
+    this.updateLocalCursorStyle();
+    this.renderCursor();
+  }
+
+  // ---------- Gửi ----------
+  moveAbs(x, y) {
+    this.pendingMove = [x, y];
+    if (!this._raf) this._raf = requestAnimationFrame(() => this.flush());
+  }
+  flush() {
+    this._raf = 0;
+    if (this.pendingMove) { this.send(['m', +this.pendingMove[0].toFixed(5), +this.pendingMove[1].toFixed(5)]); this.pendingMove = null; }
+  }
+  button(b, down) { this.flush(); this.send(['b', b, down ? 1 : 0]); }
+  click(b = 0) { this.button(b, true); setTimeout(() => this.button(b, false), 30); }
+
+  // ---------- Gắn sự kiện ----------
+  attach() {
+    const st = this.stage, on = (el, ev, fn, opt) => { el.addEventListener(ev, fn, opt); (this._h[ev] ||= []).push([el, fn, opt]); };
+    on(st, 'pointerdown', e => this.pointerDown(e));
+    on(st, 'pointermove', e => this.pointerMove(e));
+    on(st, 'pointerup', e => this.pointerUp(e));
+    on(st, 'pointercancel', e => this.pointerUp(e, true));
+    on(st, 'pointerleave', e => { if (e.pointerType === 'pen') this.pen('leave', e); });
+    on(st, 'wheel', e => this.wheel(e), { passive: false });
+    on(st, 'contextmenu', e => e.preventDefault());
+    on(document, 'pointerlockchange', () => {
+      this.locked = document.pointerLockElement === st;
+      this.updateLocalCursorStyle(); this.renderCursor();
+      this.onLockChange?.(this.locked);
+    });
+    on(window, 'resize', () => this.applyView());
+  }
+  detach() {
+    for (const [ev, list] of Object.entries(this._h)) for (const [el, fn, opt] of list) el.removeEventListener(ev, fn, opt);
+    this._h = {};
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+
+  async lockPointer() {
+    if (window.TailDeskNative?.requestPointerCapture) { window.TailDeskNative.requestPointerCapture(); this.locked = true; this.renderCursor(); return; }
+    try { await this.stage.requestPointerLock({ unadjustedMovement: true }); }
+    catch { try { await this.stage.requestPointerLock(); } catch {} }
+  }
+  unlockPointer() {
+    if (window.TailDeskNative?.releasePointerCapture) { window.TailDeskNative.releasePointerCapture(); this.locked = false; this.renderCursor(); }
+    if (document.pointerLockElement) document.exitPointerLock();
+  }
+  // Được app Android gọi khi bắt chuột thật (pointer capture).
+  nativeRel(dx, dy) { this.send(['r', Math.round(dx), Math.round(dy)]); }
+
+  // ---------- Chuột ----------
+  pointerDown(e) {
+    e.preventDefault();
+    this.stage.focus?.({ preventScroll: true });
+    if (e.pointerType === 'pen') return this.penEvent(e, 'down');
+    if (e.pointerType === 'touch') return this.touchDown(e);
+    this.setInputType('mouse');
+    try { this.stage.setPointerCapture(e.pointerId); } catch {}
+    if (!this.locked) { const p = this.toNorm(e.clientX, e.clientY); this.moveAbs(p.x, p.y); }
+    this.button(e.button, true);
+  }
+  pointerMove(e) {
+    if (e.pointerType === 'pen') return this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover');
+    if (e.pointerType === 'touch') return this.touchMove(e);
+    this.setInputType('mouse');
+    if (this.locked) {
+      const evs = e.getCoalescedEvents?.() || [e];
+      let dx = 0, dy = 0;
+      for (const c of evs) { dx += c.movementX; dy += c.movementY; }
+      if (dx || dy) this.send(['r', Math.round(dx), Math.round(dy)]);
+      return;
+    }
+    const p = this.toNorm(e.clientX, e.clientY);
+    this.moveAbs(p.x, p.y);
+  }
+  pointerUp(e, cancel) {
+    if (e.pointerType === 'pen') return this.penEvent(e, cancel ? 'leave' : 'up');
+    if (e.pointerType === 'touch') return this.touchUp(e, cancel);
+    this.button(e.button, false);
+  }
+  wheel(e) {
+    e.preventDefault();
+    const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 120 : 1.2;
+    this.wheelAcc.x += e.deltaX * k; this.wheelAcc.y += e.deltaY * k;
+    const ix = Math.trunc(this.wheelAcc.x), iy = Math.trunc(this.wheelAcc.y);
+    if (ix || iy) { this.wheelAcc.x -= ix; this.wheelAcc.y -= iy; this.flush(); this.send(['w', ix, iy]); }
+  }
+
+  // ---------- Bút stylus ----------
+  penEvent(e, phase) {
+    e.preventDefault?.();
+    this.lastPen = now();
+    this.setInputType('pen');
+    if (this.settings.penMode === 'mouse') {
+      const p = this.toNorm(e.clientX, e.clientY);
+      this.moveAbs(p.x, p.y);
+      if (phase === 'down') this.button(0, true);
+      if (phase === 'up' || phase === 'leave') this.button(0, false);
+      return;
+    }
+    if (phase === 'down') { try { this.stage.setPointerCapture(e.pointerId); } catch {} }
+    const eraser = e.button === 5 || (e.buttons & 32) !== 0;
+    const barrel = (e.buttons & 2) !== 0;
+    const evs = phase === 'move' || phase === 'hover' ? (e.getCoalescedEvents?.() || [e]) : [e];
+    for (const c of evs) {
+      const p = this.toNorm(c.clientX, c.clientY);
+      const pressure = phase === 'up' || phase === 'hover' ? 0 : (c.pressure || (phase === 'down' ? 0.5 : 0));
+      this.send(['p', phase, +p.x.toFixed(5), +p.y.toFixed(5), +pressure.toFixed(3), Math.round(c.tiltX || 0), Math.round(c.tiltY || 0), eraser ? 1 : 0, barrel ? 1 : 0, Math.round(c.twist || 0)]);
+    }
+    this.host.x = this.toNorm(e.clientX, e.clientY).x; // cập nhật con trỏ ngay
+    this.host.y = this.toNorm(e.clientX, e.clientY).y;
+    this.renderCursor();
+  }
+
+  // ---------- Cảm ứng ----------
+  touchDown(e) {
+    if (now() - this.lastPen < 400) return; // chống chạm nhầm bằng lòng bàn tay khi đang dùng bút
+    this.setInputType('touch');
+    try { this.stage.setPointerCapture(e.pointerId); } catch {}
+    const t = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: now(), lx: e.clientX, ly: e.clientY, lt: now(), moved: false };
+    this.touches.set(e.pointerId, t);
+    const n = this.touches.size;
+    if (n === 1) {
+      this.g = { kind: 'one', start: now(), maxN: 1, dragging: false };
+      if (this.mode === 'touch') {
+        this.longT = setTimeout(() => {
+          if (!t.moved && this.touches.size === 1) {
+            const p = this.toNorm(t.x, t.y);
+            this.moveAbs(p.x, p.y); this.click(2); navigator.vibrate?.(15); this.showHint('Chuột phải');
+            this.g.done = true;
+          }
+        }, 550);
+      } else if (this.lastTap && now() - this.lastTap.t < 300 && Math.hypot(e.clientX - this.lastTap.x, e.clientY - this.lastTap.y) < 40) {
+        // chạm đúp rồi giữ = kéo thả (touchpad)
+        this.g.dragging = true; this.button(0, true); this.showHint('Kéo thả');
+        clearTimeout(this.tapT);
+        this.lastTap.cancelled = true;
+      }
+    } else {
+      clearTimeout(this.longT);
+      if (this.g) this.g.maxN = Math.max(this.g.maxN, n);
+      if (n === 2) {
+        if (this.g?.touchDragging) { this.button(0, false); this.g.touchDragging = false; }
+        const [a, b] = [...this.touches.values()];
+        this.g2 = { d0: Math.hypot(a.x - b.x, a.y - b.y), m0: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }, z0: this.zoom, tx0: this.tx, ty0: this.ty, kind: null, last: { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 } };
+      }
+    }
+  }
+
+  touchMove(e) {
+    const t = this.touches.get(e.pointerId);
+    if (!t) return;
+    const evs = e.getCoalescedEvents?.() || [e];
+    const last = evs[evs.length - 1];
+    const dx = last.clientX - t.x, dy = last.clientY - t.y;
+    t.x = last.clientX; t.y = last.clientY;
+    if (Math.hypot(t.x - t.x0, t.y - t.y0) > 9) t.moved = true;
+    const n = this.touches.size;
+
+    if (n === 1 && this.g && !this.g.done && this.g.maxN === 1) {
+      if (this.mode === 'touchpad') {
+        if (!t.moved && !this.g.dragging) return;
+        const dt = Math.max(now() - t.lt, 1);
+        const speed = Math.hypot(dx, dy) / dt; // px/ms
+        const accel = 1 + Math.min(speed, 2.5) * 0.7;
+        const r = this.contentRect();
+        const sens = this.settings.touchpadSpeed || 1.4;
+        this.pred.x = clamp(this.pred.x + dx * sens * accel / r.width * this.zoom, 0, 1);
+        this.pred.y = clamp(this.pred.y + dy * sens * accel / r.height * this.zoom, 0, 1);
+        this.pred.t = now();
+        t.lt = now();
+        this.moveAbs(this.pred.x, this.pred.y);
+        this.followCursor(this.pred.x, this.pred.y);
+        this.renderCursor();
+      } else {
+        if (!t.moved) return;
+        clearTimeout(this.longT);
+        const p = this.toNorm(t.x, t.y);
+        if (!this.g.touchDragging) {
+          const p0 = this.toNorm(t.x0, t.y0);
+          this.moveAbs(p0.x, p0.y); this.flush();
+          this.button(0, true); this.g.touchDragging = true;
+        }
+        this.moveAbs(p.x, p.y);
+      }
+      return;
+    }
+
+    if (n === 2 && this.g2) {
+      const [a, b] = [...this.touches.values()];
+      const d = Math.hypot(a.x - b.x, a.y - b.y);
+      const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
+      const g = this.g2;
+      if (!g.kind) {
+        if (Math.abs(d - g.d0) > g.d0 * 0.18 + 10) g.kind = 'pinch';
+        else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) g.kind = this.zoom > 1.01 && !this.settings.scrollWhenZoomed ? 'pan' : 'scroll';
+        else return;
+        if (this.g) this.g.done = true;
+      }
+      const sr = this.stage.getBoundingClientRect();
+      if (g.kind === 'pinch') {
+        const z = clamp(g.z0 * d / g.d0, 1, 6);
+        const cx = (g.m0.x - sr.left - g.tx0) / g.z0, cy = (g.m0.y - sr.top - g.ty0) / g.z0;
+        this.zoom = z; this.tx = m.x - sr.left - cx * z; this.ty = m.y - sr.top - cy * z;
+        this.applyView();
+        this.showHint(`Thu phóng ${z.toFixed(1)}×`, 600);
+      } else if (g.kind === 'pan') {
+        this.tx += m.x - g.last.x; this.ty += m.y - g.last.y; this.applyView();
+      } else {
+        // Cuộn kiểu điện thoại: kéo hai ngón lên = nội dung đi lên.
+        const k = this.settings.scrollSpeed || 3;
+        this.wheelAcc.y += -(m.y - g.last.y) * k; this.wheelAcc.x += -(m.x - g.last.x) * k;
+        const ix = Math.trunc(this.wheelAcc.x), iy = Math.trunc(this.wheelAcc.y);
+        if (ix || iy) { this.wheelAcc.x -= ix; this.wheelAcc.y -= iy; this.send(['w', ix, iy]); }
+      }
+      g.last = m;
+    }
+  }
+
+  touchUp(e, cancel) {
+    const t = this.touches.get(e.pointerId);
+    if (!t) return;
+    this.touches.delete(e.pointerId);
+    clearTimeout(this.longT);
+    const g = this.g;
+    if (this.touches.size > 0) return;
+    // tất cả ngón đã nhấc
+    this.g2 = null;
+    if (!g || cancel) { if (g?.dragging || g?.touchDragging) this.button(0, false); this.g = null; return; }
+    const dur = now() - g.start;
+    if (g.dragging) {
+      this.button(0, false);
+      if (!t.moved && dur < 250) this.click(0); // chạm đúp nhanh = nhấp đúp
+    }
+    else if (g.touchDragging) { this.button(0, false); }
+    else if (!g.done && !t.moved && dur < 300) {
+      if (g.maxN === 2) { // chạm hai ngón = chuột phải
+        if (this.mode === 'touch') { const p = this.toNorm(t.x0, t.y0); this.moveAbs(p.x, p.y); }
+        this.click(2); this.showHint('Chuột phải');
+      } else if (g.maxN === 3) { this.onToggleToolbar?.(); }
+      else if (g.maxN === 1) {
+        if (this.mode === 'touch') { const p = this.toNorm(t.x, t.y); this.moveAbs(p.x, p.y); this.host.x = p.x; this.host.y = p.y; this.click(0); }
+        else {
+          // Touchpad: chạm = nhấp trái (chờ 200ms để phân biệt với chạm-đúp-giữ để kéo)
+          this.lastTap = { t: now(), x: t.x, y: t.y };
+          clearTimeout(this.tapT);
+          this.tapT = setTimeout(() => this.click(0), 200);
+        }
+      }
+    }
+    this.g = null;
+    this.renderCursor();
+  }
+
+  setMode(m) {
+    this.mode = m;
+    this.showHint(m === 'touchpad' ? 'Touchpad: kéo 1 ngón để di chuột, chạm để nhấp' : 'Cảm ứng: chạm đúng chỗ để nhấp, giữ để chuột phải', 1800);
+    this.renderCursor();
+  }
+}
+
+// ---------- Bàn phím ----------
+export class KeyboardController {
+  constructor({ ime, keybar, row1, rowF, send, shortcuts }) {
+    Object.assign(this, { ime, keybar, row1, rowF, send, shortcuts });
+    this.sticky = new Set();
+    this.prev = '';
+    this.down = new Set();
+    this.buildBar();
+  }
+
+  attach(target) {
+    this.target = target;
+    this.kd = e => this.keydown(e);
+    this.ku = e => this.keyup(e);
+    window.addEventListener('keydown', this.kd, true);
+    window.addEventListener('keyup', this.ku, true);
+    this.inp = e => this.onInput(e);
+    this.ime.addEventListener('input', this.inp);
+    this.blur = () => this.releaseAll();
+    window.addEventListener('blur', this.blur);
+  }
+  detach() {
+    window.removeEventListener('keydown', this.kd, true);
+    window.removeEventListener('keyup', this.ku, true);
+    window.removeEventListener('blur', this.blur);
+    this.ime.removeEventListener('input', this.inp);
+  }
+  releaseAll() { for (const c of this.down) this.send(['k', c, 0]); this.down.clear(); }
+
+  isSheetOpen() { return !document.getElementById('sheet').classList.contains('hidden'); }
+
+  keydown(e) {
+    if (this.isSheetOpen()) return;
+    if (e.ctrlKey && e.altKey && e.shiftKey && this.shortcuts[e.code]) { e.preventDefault(); this.shortcuts[e.code](); return; }
+    // Bàn phím ảo Android gửi keyCode 229/'Unidentified' → để ô nhập xử lý (hỗ trợ gõ tiếng Việt).
+    if (e.isComposing || e.keyCode === 229 || !e.code || e.key === 'Unidentified') return;
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.repeat && this.down.has(e.code)) { this.send(['k', e.code, 1]); return; }
+    this.down.add(e.code);
+    this.send(['k', e.code, 1]);
+  }
+  keyup(e) {
+    if (this.isSheetOpen()) return;
+    if (!e.code || e.keyCode === 229) return;
+    e.preventDefault();
+    if (this.down.delete(e.code) || true) this.send(['k', e.code, 0]);
+  }
+
+  // So sánh nội dung ô nhập trước/sau để gửi đúng chữ đã gõ (kể cả bộ gõ Telex/VNI).
+  onInput() {
+    const cur = this.ime.value;
+    let i = 0;
+    while (i < this.prev.length && i < cur.length && this.prev[i] === cur[i]) i++;
+    const del = this.prev.length - i;
+    const add = cur.slice(i);
+    for (let k = 0; k < del; k++) this.tap('Backspace');
+    if (add) {
+      const parts = add.split('\n');
+      parts.forEach((p, idx) => { if (p) this.typeText(p); if (idx < parts.length - 1) this.tap('Enter'); });
+    }
+    this.prev = cur;
+    if (cur.length > 64 && !this.composing) { this.ime.value = ''; this.prev = ''; }
+  }
+  typeText(s) {
+    if (this.sticky.size) { // có phím bổ trợ đang giữ (Ctrl/Alt…) → gửi như phím thật
+      for (const ch of s) { const code = charToCode(ch); if (code) this.tap(code); }
+      return;
+    }
+    this.send(['t', s]);
+  }
+  tap(code) {
+    for (const m of this.sticky) this.send(['k', m, 1]);
+    this.send(['k', code, 1]); this.send(['k', code, 0]);
+    for (const m of this.sticky) this.send(['k', m, 0]);
+    if (this.sticky.size) { this.sticky.clear(); this.refreshBar(); }
+  }
+  combo(codes) {
+    for (const c of codes) this.send(['k', c, 1]);
+    for (const c of [...codes].reverse()) this.send(['k', c, 0]);
+  }
+
+  showSoft() {
+    this.keybar.classList.remove('hidden');
+    this.ime.value = ''; this.prev = '';
+    this.ime.focus({ preventScroll: true });
+  }
+  hideSoft() { this.keybar.classList.add('hidden'); this.ime.blur(); }
+  toggleSoft() { this.keybar.classList.contains('hidden') ? this.showSoft() : this.hideSoft(); }
+
+  buildBar() {
+    const mk = (row, label, fn, cls = '') => {
+      const b = document.createElement('button');
+      b.className = 'kb-key ' + cls; b.textContent = label;
+      b.addEventListener('pointerdown', e => { e.preventDefault(); fn(b); this.ime.focus({ preventScroll: true }); });
+      row.appendChild(b); return b;
+    };
+    this.modBtns = {};
+    const mod = (label, code) => { this.modBtns[code] = mk(this.row1, label, () => { this.sticky.has(code) ? this.sticky.delete(code) : this.sticky.add(code); this.refreshBar(); }); };
+    mk(this.row1, 'Esc', () => this.tap('Escape'));
+    mk(this.row1, 'Tab', () => this.tap('Tab'));
+    mod('Ctrl', 'ControlLeft'); mod('Alt', 'AltLeft'); mod('Shift', 'ShiftLeft'); mod('⊞ Win', 'MetaLeft');
+    mk(this.row1, '←', () => this.tap('ArrowLeft')); mk(this.row1, '↑', () => this.tap('ArrowUp'));
+    mk(this.row1, '↓', () => this.tap('ArrowDown')); mk(this.row1, '→', () => this.tap('ArrowRight'));
+    mk(this.row1, 'Del', () => this.tap('Delete')); mk(this.row1, 'Home', () => this.tap('Home')); mk(this.row1, 'End', () => this.tap('End'));
+    mk(this.row1, 'PgUp', () => this.tap('PageUp')); mk(this.row1, 'PgDn', () => this.tap('PageDown'));
+    mk(this.row1, 'Alt+Tab', () => this.combo(['AltLeft', 'Tab']), 'wide');
+    mk(this.row1, 'Task Mgr', () => this.combo(['ControlLeft', 'ShiftLeft', 'Escape']), 'wide');
+    mk(this.row1, 'Win+D', () => this.combo(['MetaLeft', 'KeyD']), 'wide');
+    mk(this.row1, 'PrtSc', () => this.tap('PrintScreen'));
+    mk(this.row1, 'F1–F12', () => this.rowF.classList.toggle('hidden'), 'wide');
+    for (let i = 1; i <= 12; i++) mk(this.rowF, 'F' + i, () => this.tap('F' + i));
+  }
+  refreshBar() { for (const [code, b] of Object.entries(this.modBtns)) b.classList.toggle('on', this.sticky.has(code)); }
+}
+
+function charToCode(ch) {
+  const c = ch.toLowerCase();
+  if (c >= 'a' && c <= 'z') return 'Key' + c.toUpperCase();
+  if (c >= '0' && c <= '9') return 'Digit' + c;
+  return { ' ': 'Space', '-': 'Minus', '=': 'Equal', '[': 'BracketLeft', ']': 'BracketRight', ';': 'Semicolon', "'": 'Quote', ',': 'Comma', '.': 'Period', '/': 'Slash', '\\': 'Backslash', '`': 'Backquote' }[c];
+}
