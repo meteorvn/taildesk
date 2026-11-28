@@ -1,11 +1,11 @@
-; =====================================================================
+﻿; =====================================================================
 ;  Bộ cài TailDesk Host cho Windows 10/11 (64-bit) – Inno Setup 6.3+
 ;  Build:  iscc installer\taildesk.iss            (bản tải FFmpeg khi cài)
 ;          iscc /DOFFLINE installer\taildesk.iss  (bản kèm sẵn FFmpeg, không cần mạng)
 ; =====================================================================
 
 #define AppName      "TailDesk"
-#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.0.0" : GetEnv("TAILDESK_VERSION")
+#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.1.0" : GetEnv("TAILDESK_VERSION")
 #define AppPublisher "TailDesk"
 #define AppExe       "taildesk.exe"
 #define TaskName     "TailDesk Host"
@@ -61,6 +61,7 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 TaskAutostart=Tự chạy TailDesk khi đăng nhập Windows (khuyên dùng)
 TaskTailscale=Tải và cài Tailscale (để kết nối khi ở ngoài mạng nhà/công ty)
 TaskDesktop=Tạo biểu tượng ngoài màn hình Desktop
+TaskDesktopClient=Tạo biểu tượng "Kết nối tới máy khác" ngoài Desktop
 TaskGamepad=Tay cầm chơi game: cài driver ViGEmBus (tay cầm trên điện thoại thành tay cầm Xbox)
 TaskVCam=Camera ảo: dùng camera của điện thoại/máy tính bảng làm webcam cho máy này
 TaskVMic=Micro ảo: tải và cài VB-CABLE (miễn phí, có hỏi xác nhận cài driver)
@@ -84,6 +85,7 @@ TailscaleNote=Tailscale vẫn được giữ lại. Nếu muốn gỡ, vào Sett
 Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:GroupOptions}"
 Name: "tailscale"; Description: "{cm:TaskTailscale}"; GroupDescription: "{cm:GroupOptions}"; Check: not TailscaleInstalled
 Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:GroupOptions}"; Flags: unchecked
+Name: "desktopclient"; Description: "{cm:TaskDesktopClient}"; GroupDescription: "{cm:GroupOptions}"; Flags: unchecked
 Name: "gamepad"; Description: "{cm:TaskGamepad}"; GroupDescription: "{cm:GroupExtra}"; Check: not ViGEmInstalled
 Name: "vcam"; Description: "{cm:TaskVCam}"; GroupDescription: "{cm:GroupExtra}"
 Name: "vmic"; Description: "{cm:TaskVMic}"; GroupDescription: "{cm:GroupExtra}"; Flags: unchecked; Check: not VBCableInstalled
@@ -101,7 +103,12 @@ Source: "..\dist\ffmpeg\ffmpeg.exe"; DestDir: "{app}\ffmpeg\bin"; Flags: ignorev
 
 [Icons]
 Name: "{autoprograms}\TailDesk"; Filename: "{app}\{#AppExe}"; Parameters: "--open"; IconFilename: "{app}\taildesk.ico"
+Name: "{autoprograms}\TailDesk - Kết nối tới máy khác"; Filename: "{app}\{#AppExe}"; Parameters: "--client"; IconFilename: "{app}\taildesk.ico"; Comment: "Điều khiển một máy tính khác đang chạy TailDesk"
+; Hai lối tắt dưới đây để TailDesk (chạy quyền Admin) mở cửa sổ bằng quyền người dùng thường.
+Name: "{app}\TailDesk Admin"; Filename: "{app}\{#AppExe}"; Parameters: "--open"; IconFilename: "{app}\taildesk.ico"
+Name: "{app}\TailDesk Client"; Filename: "{app}\{#AppExe}"; Parameters: "--client"; IconFilename: "{app}\taildesk.ico"
 Name: "{autodesktop}\TailDesk"; Filename: "{app}\{#AppExe}"; Parameters: "--open"; IconFilename: "{app}\taildesk.ico"; Tasks: desktopicon
+Name: "{autodesktop}\TailDesk - Kết nối tới máy khác"; Filename: "{app}\{#AppExe}"; Parameters: "--client"; IconFilename: "{app}\taildesk.ico"; Tasks: desktopclient
 
 [Run]
 Filename: "{app}\{#AppExe}"; Parameters: "--open"; Description: "{cm:RunApp}"; Flags: postinstall nowait skipifsilent
@@ -373,7 +380,11 @@ begin
     DataDir := ExpandConstant('{userappdata}\TailDesk');
     if DirExists(DataDir) then
       if SuppressibleMsgBox(CustomMessage('AskRemoveData'), mbConfirmation, MB_YESNO, IDNO) = IDYES then
+      begin
         DelTree(DataDir, True, True, True);
+        // Danh sách máy và mã truy cập của cửa sổ "Kết nối tới máy khác"
+        DelTree(ExpandConstant('{localappdata}\TailDesk'), True, True, True);
+      end;
     if FileExists(TailscaleExe) and not UninstallSilent then
       MsgBox(CustomMessage('TailscaleNote'), mbInformation, MB_OK);
   end;

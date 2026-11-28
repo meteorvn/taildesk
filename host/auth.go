@@ -86,13 +86,15 @@ func (a *App) authorize(r *http.Request) (*Caller, bool) {
 		h := hashToken(tok)
 		for _, d := range cfg.Devices {
 			if subtle.ConstantTimeCompare([]byte(d.TokenHash), []byte(h)) == 1 {
-				a.cfg.Update(func(c *Config) {
-					for i := range c.Devices {
-						if c.Devices[i].ID == d.ID {
-							c.Devices[i].LastSeen = time.Now()
+				if time.Since(d.LastSeen) > 5*time.Minute { // không ghi file cấu hình ở mỗi yêu cầu
+					a.cfg.Update(func(c *Config) {
+						for i := range c.Devices {
+							if c.Devices[i].ID == d.ID {
+								c.Devices[i].LastSeen = time.Now()
+							}
 						}
-					}
-				})
+					})
+				}
 				return &Caller{Name: d.Name, Via: "pin", DeviceID: d.ID, IP: ip.String()}, true
 			}
 		}

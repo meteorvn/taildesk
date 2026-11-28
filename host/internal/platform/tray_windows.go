@@ -291,35 +291,67 @@ func MessageBox(title, text string) {
 	procMessageBoxW.Call(0, uintptr(unsafe.Pointer(m)), uintptr(unsafe.Pointer(t)), 0x40)
 }
 
-// OpenAppWindow mở một trang web dưới dạng cửa sổ ứng dụng (Edge --app), không có thanh địa chỉ.
-// Nếu TailDesk đang chạy với quyền Admin thì mở Edge bằng quyền người dùng thường (Edge không nên chạy quyền Admin).
-func OpenAppWindow(url string) {
+func findBrowser() string {
+	pf, pf86, local := os.Getenv("ProgramFiles"), os.Getenv("ProgramFiles(x86)"), os.Getenv("LOCALAPPDATA")
 	for _, p := range []string{
-		`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`,
-		`C:\Program Files\Microsoft\Edge\Application\msedge.exe`,
+		pf86 + `\Microsoft\Edge\Application\msedge.exe`,
+		pf + `\Microsoft\Edge\Application\msedge.exe`,
+		pf + `\Google\Chrome\Application\chrome.exe`,
+		pf86 + `\Google\Chrome\Application\chrome.exe`,
+		local + `\Google\Chrome\Application\chrome.exe`,
 	} {
-		if _, err := os.Stat(p); err != nil {
-			continue
+		if _, err := os.Stat(p); err == nil {
+			return p
 		}
-		args := `--app=` + url + ` --window-size=1100,780 --no-first-run`
-		if isElevated() {
-			// TailDesk chạy quyền Admin: Edge mở bằng quyền hạn chế (runas /trustlevel) hay bị lỗi mạng,
-			// nên nhờ Explorer mở bằng trình duyệt mặc định với quyền người dùng thường.
-			exec.Command("explorer.exe", url).Start()
-			return
-		}
-		cmd := exec.Command(p)
-		cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `"` + p + `" ` + args}
-		if cmd.Start() == nil {
+	}
+	return ""
+}
+
+func startBrowser(exe, args string) bool {
+	cmd := exec.Command(exe)
+	cmd.SysProcAttr = &syscall.SysProcAttr{CmdLine: `"` + exe + `" ` + args}
+	return cmd.Start() == nil
+}
+
+// OpenAppWindow mở bảng điều khiển dưới dạng cửa sổ ứng dụng (Edge --app), không có thanh địa chỉ.
+// Nếu TailDesk đang chạy quyền Admin và không có lối tắt để mở bằng quyền thường (xem ShellOpen),
+// trang được mở bằng trình duyệt mặc định qua Explorer.
+func OpenAppWindow(url string) {
+	if exe := findBrowser(); exe != "" && !Elevated() {
+		if startBrowser(exe, `--app=`+url+` --window-size=1100,780 --no-first-run`) {
 			return
 		}
 	}
 	exec.Command("explorer.exe", url).Start()
 }
 
+// OpenClientWindow mở cửa sổ "Kết nối tới máy khác": một cửa sổ ứng dụng riêng, có hồ sơ riêng
+// (không lẫn với trình duyệt hằng ngày) và được bật sẵn các tuỳ chọn cho điều khiển từ xa.
+func OpenClientWindow(url, profileDir string) bool {
+	exe := findBrowser()
+	if exe == "" {
+		exec.Command("explorer.exe", url).Start()
+		return false
+	}
+	os.MkdirAll(profileDir, 0o700)
+	args := `--app=` + url +
+		` --user-data-dir="` + profileDir + `"` +
+		` --window-size=1280,800 --no-first-run --no-default-browser-check` +
+		` --autoplay-policy=no-user-gesture-required` + // âm thanh phát ngay, không cần bấm
+		` --enable-features=WebRtcAllowH265Receive,PlatformHEVCDecoderSupport` // nhận H.265, giải mã bằng GPU
+	return startBrowser(exe, args)
+}
+
+// ShellOpen nhờ Explorer mở một tệp/lối tắt. Chương trình được mở theo cách này chạy bằng quyền
+// người dùng thường, kể cả khi TailDesk đang chạy quyền Admin.
+func ShellOpen(path string) bool {
+	return exec.Command("explorer.exe", path).Start() == nil
+}
+
 var procIsUserAnAdmin = shell32.NewProc("IsUserAnAdmin")
 
-func isElevated() bool {
+// Elevated cho biết tiến trình đang chạy với quyền Admin.
+func Elevated() bool {
 	r, _, _ := procIsUserAnAdmin.Call()
 	return r != 0
 }

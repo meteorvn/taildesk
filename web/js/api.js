@@ -10,6 +10,7 @@ export const env = {
   mode: 'direct',      // 'direct' | 'nas'
   native: !!window.TailDeskNative, // chạy trong app Android/ChromeOS
   selfHost: null,      // khi trang được mở từ chính máy host
+  pcClient: false,     // cửa sổ "Kết nối tới máy khác" của TailDesk trên PC
 };
 
 const uid = () => Math.random().toString(36).slice(2, 10);
@@ -24,6 +25,7 @@ export async function detectEnv() {
     const r = await fetch('api/info', { cache: 'no-store' });
     if (r.ok) {
       const j = await r.json();
+      if (j.app === 'taildesk') env.pcClient = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
       if (j.app === 'taildesk') env.selfHost = { address: location.hostname, port: +location.port || 80, hostId: j.id, name: j.name };
     }
   } catch {}
@@ -36,6 +38,7 @@ export async function listHosts() {
     return r.ok ? r.json() : [];
   }
   let hosts = LS.get('td.hosts', []);
+  if (env.pcClient) return hosts; // trên PC không tự thêm chính máy này vào danh sách
   if (env.selfHost && !hosts.some(h => h.address === env.selfHost.address && +h.port === env.selfHost.port)) {
     hosts.unshift({ id: uid(), name: env.selfHost.name, address: env.selfHost.address, port: env.selfHost.port });
     LS.set('td.hosts', hosts);

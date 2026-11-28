@@ -34,6 +34,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
   - *Chế độ game* khoá chuột và gửi chuyển động tương đối, phù hợp game bắn súng.
 - **Bàn phím**: dùng scan code nên phím chạy được trong game. Gõ tiếng Việt từ bàn phím ảo (Telex/VNI) được. Có thanh phím Esc/Tab/Ctrl/Alt/Win/F1–F12/Alt+Tab/Task Manager.
 - **Clipboard** văn bản chép qua lại hai chiều.
+- **PC điều khiển PC**: TailDesk trên Windows có sẵn cửa sổ **Kết nối tới máy khác** (menu Start, biểu tượng khay hệ thống hoặc nút trong bảng điều khiển). Cửa sổ này là một phần của ứng dụng, có hồ sơ riêng, không cần mở bản web hay NAS. Bật Toàn màn hình để gửi cả phím Windows và Alt+Tab sang máy kia.
 - **Dùng làm màn hình phụ**: hiện con trỏ thật của máy tính ngay trong hình; chuột máy tính chỉ bị điều khiển khi thiết bị thật sự gửi thao tác.
 - **Chống xé/vỡ hình khi mạng yếu**: bộ đệm mã hoá lớn hơn và bộ đệm hiển thị khoảng 80 ms. Tự bật khi bitrate ≤ 10 Mbps.
 - **Tay cầm chơi game**: tay cầm nối với điện thoại/máy tính bảng thành tay cầm Xbox 360 trên máy tính (driver ViGEmBus), có rung.
@@ -120,6 +121,13 @@ nas/             Máy chủ web cho NAS (Go) + docker-compose.yml + hướng d�
 installer/       Bộ cài Inno Setup
 scripts/         Script đóng gói
 ```
+
+## Thiết kế cho độ trễ thấp
+- Encoder chỉ bật khi đường truyền đã thông, nên hình đầu tiên hiện sau khoảng 1 giây (không phải chờ khung hình chính kế tiếp).
+- Hình và tiếng đi thành hai luồng riêng: trình duyệt không giữ hình lại để chờ khớp với tiếng.
+- Máy tính yêu cầu thiết bị hiển thị khung hình ngay khi giải mã xong (playout-delay = 0).
+- Khi encoder khởi động lại (đổi màn hình, đổi chất lượng), mốc thời gian của luồng hình nhảy đúng theo thời gian thật để bộ đệm của trình duyệt không bị phình ra.
+- Chuyển động chuột được gửi ngay khi xảy ra (tối đa 250 lần/giây), không gom theo khung hình.
 
 ## Mẹo cho độ trễ thấp nhất
 - Máy host nên **cắm dây LAN**. Thiết bị client dùng Wi‑Fi 5 GHz/6 GHz.

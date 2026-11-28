@@ -20,7 +20,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.0.0"
+var Version = "1.1.0"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -30,11 +30,13 @@ type App struct {
 	ffmpeg string
 	ffver  string
 	udpMux ice.UDPMux
+	exeDir string
 	tray   *platform.Tray
 
 	mu       sync.Mutex
 	sessions map[string]*Session
 	encoders []Encoder
+	badAtt   map[string]bool // cách mã hoá đã biết là không chạy trên máy này
 	probing  bool
 	logs     []string
 }
@@ -81,9 +83,29 @@ func (a *App) ProbeEncoders(force bool) {
 	encs := probeEncoders(a.ffmpeg, a.logf)
 	a.mu.Lock()
 	a.encoders, a.probing = encs, false
+	a.badAtt = nil // dò lại → thử lại mọi cách mã hoá
 	a.mu.Unlock()
 	a.cfg.Update(func(c *Config) { c.Encoders, c.EncodersFFmpeg = encs, a.ffver })
 	a.logf("Codec dùng được: %v", codecsAvailable(encs))
+}
+
+func (a *App) attemptBad(key string) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.badAtt[key]
+}
+
+// markAttempts ghi nhớ: các cách trong failed hỏng trong khi cách good chạy được.
+func (a *App) markAttempts(failed []string, good string) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if a.badAtt == nil {
+		a.badAtt = map[string]bool{}
+	}
+	for _, k := range failed {
+		a.badAtt[k] = true
+	}
+	delete(a.badAtt, good)
 }
 
 func (a *App) addSession(s *Session) {
@@ -134,14 +156,42 @@ func (a *App) updateTooltip() {
 	}
 }
 
-func (a *App) adminURL() string {
-	return fmt.Sprintf("http://127.0.0.1:%d/admin", a.cfg.Get().Port)
+// Hai loại cửa sổ của TailDesk trên PC: bảng điều khiển ("admin") và kết nối tới máy khác ("client").
+var windowLinks = map[string]string{"admin": "TailDesk Admin.lnk", "client": "TailDesk Client.lnk"}
+
+func localDataDir() string {
+	if d := os.Getenv("LOCALAPPDATA"); d != "" {
+		return filepath.Join(d, "TailDesk")
+	}
+	return configDir()
+}
+
+// openWindowDirect mở cửa sổ ngay từ tiến trình này.
+func openWindowDirect(kind string, port int) {
+	if kind == "client" {
+		platform.OpenClientWindow(fmt.Sprintf("http://127.0.0.1:%d/?pc=1", port), filepath.Join(localDataDir(), "client-profile"))
+		return
+	}
+	platform.OpenAppWindow(fmt.Sprintf("http://127.0.0.1:%d/admin", port))
+}
+
+// openWindow mở cửa sổ; nếu TailDesk đang chạy quyền Admin thì đi qua lối tắt do bộ cài tạo,
+// để trình duyệt nhúng chạy bằng quyền người dùng thường.
+func (a *App) openWindow(kind string) {
+	if platform.Elevated() {
+		lnk := filepath.Join(a.exeDir, windowLinks[kind])
+		if _, err := os.Stat(lnk); err == nil && platform.ShellOpen(lnk) {
+			return
+		}
+	}
+	openWindowDirect(kind, a.cfg.Get().Port)
 }
 
 func main() {
 	webFlag := flag.String("web", "", "thư mục giao diện web (mặc định: ./web cạnh file chạy)")
 	noTray := flag.Bool("notray", false, "không hiện biểu tượng khay hệ thống")
 	openUI := flag.Bool("open", false, "mở bảng điều khiển khi khởi động")
+	openClient := flag.Bool("client", false, "mở cửa sổ kết nối tới máy khác")
 	flag.Parse()
 
 	platform.EnableDPIAwareness()
@@ -150,7 +200,12 @@ func main() {
 
 	cfg := LoadConfig()
 	if !platform.SingleInstance("Global\\TailDeskHost") {
-		platform.OpenAppWindow(fmt.Sprintf("http://127.0.0.1:%d/admin", cfg.Get().Port))
+		// TailDesk đã chạy sẵn: chỉ mở cửa sổ được yêu cầu rồi thoát.
+		kind := "admin"
+		if *openClient {
+			kind = "client"
+		}
+		openWindowDirect(kind, cfg.Get().Port)
 		return
 	}
 	logFile, _ := os.OpenFile(filepath.Join(configDir(), "taildesk.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
@@ -162,7 +217,7 @@ func main() {
 		debug.SetCrashOutput(crash, debug.CrashOptions{})
 	}
 
-	a := &App{cfg: cfg, pins: newPinManager(), sessions: map[string]*Session{}}
+	a := &App{cfg: cfg, pins: newPinManager(), sessions: map[string]*Session{}, exeDir: exeDir}
 	a.webDir = *webFlag
 	if a.webDir == "" {
 		a.webDir = filepath.Join(exeDir, "web")
@@ -207,7 +262,10 @@ func main() {
 	go func() { <-sig; quit() }()
 
 	if *openUI {
-		go func() { time.Sleep(500 * time.Millisecond); platform.OpenAppWindow(a.adminURL()) }()
+		go func() { time.Sleep(500 * time.Millisecond); a.openWindow("admin") }()
+	}
+	if *openClient {
+		go func() { time.Sleep(500 * time.Millisecond); a.openWindow("client") }()
 	}
 	if *noTray {
 		select {}
@@ -215,9 +273,10 @@ func main() {
 	a.tray = &platform.Tray{
 		IconPath: filepath.Join(exeDir, "taildesk.ico"),
 		Tooltip:  "TailDesk – sẵn sàng",
-		OnOpen:   func() { platform.OpenAppWindow(a.adminURL()) },
+		OnOpen:   func() { a.openWindow("admin") },
 		Items: []platform.TrayItem{
-			{Label: func() string { return "Mở TailDesk" }, OnClick: func() { platform.OpenAppWindow(a.adminURL()) }},
+			{Label: func() string { return "Mở TailDesk" }, OnClick: func() { a.openWindow("admin") }},
+			{Label: func() string { return "Kết nối tới máy khác…" }, OnClick: func() { a.openWindow("client") }},
 			{Label: func() string { p, _ := a.pins.Current(); return "Mã ghép nối: " + p[:3] + " " + p[3:] }, Disabled: true},
 			{},
 			{Label: func() string { return "Ngắt mọi kết nối" }, OnClick: func() {

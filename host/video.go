@@ -86,12 +86,15 @@ type videoAttempt struct {
 	Enc      Encoder
 	ZeroCopy bool // khung hình ở lại trên GPU từ lúc chụp đến lúc mã hoá
 	Safe     bool // chỉ dùng tham số tối thiểu (phòng khi bản FFmpeg không nhận tham số tinh chỉnh)
+	Direct   bool // qua RAM nhưng đưa thẳng ảnh BGRA cho encoder (GPU đổi màu), bỏ bước đổi màu bằng CPU
 }
 
 func (a videoAttempt) String() string {
 	s := a.Enc.Name + " (qua RAM)"
 	if a.ZeroCopy {
 		s = a.Enc.Name + " (GPU trực tiếp)"
+	} else if a.Direct {
+		s = a.Enc.Name + " (qua RAM, GPU đổi màu)"
 	}
 	if a.Safe {
 		s += " [cơ bản]"
@@ -108,9 +111,14 @@ func videoPlan(encs []Encoder, s StreamSettings, mon platform.Monitor) []videoAt
 			zc = false // NVENC/AMF không tự thu nhỏ được khung d3d11 → đi qua RAM
 		}
 		if zc {
-			plan = append(plan, videoAttempt{e, true, false}, videoAttempt{e, true, true})
+			plan = append(plan, videoAttempt{Enc: e, ZeroCopy: true}, videoAttempt{Enc: e, ZeroCopy: true, Safe: true})
 		}
-		plan = append(plan, videoAttempt{e, false, false}, videoAttempt{e, false, true})
+		// Chế độ chơi game, không thu nhỏ: NVENC/AMF nhận thẳng ảnh BGRA, đỡ một lần đổi màu bằng CPU mỗi khung hình.
+		// Các chế độ khác giữ cách đổi màu BT.709 chính xác bằng CPU.
+		if s.Mode == "gaming" && !scaled && !s.ColorAccurate && (e.Vendor == "nvidia" || e.Vendor == "amd") {
+			plan = append(plan, videoAttempt{Enc: e, Direct: true})
+		}
+		plan = append(plan, videoAttempt{Enc: e}, videoAttempt{Enc: e, Safe: true})
 	}
 	return plan
 }
@@ -152,7 +160,11 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 		if s.Mode == "gaming" {
 			flags = "bilinear"
 		}
-		graph += fmt.Sprintf(",hwdownload,format=bgra,scale=w=%d:h=%d:flags=%s:out_color_matrix=bt709:out_range=tv,format=nv12", w, h, flags)
+		if a.Direct {
+			graph += ",hwdownload,format=bgra"
+		} else {
+			graph += fmt.Sprintf(",hwdownload,format=bgra,scale=w=%d:h=%d:flags=%s:out_color_matrix=bt709:out_range=tv,format=nv12", w, h, flags)
+		}
 	}
 	graph += "[v]"
 	args = append(args, "-filter_complex", graph, "-map", "[v]", "-c:v", a.Enc.Name)
@@ -264,21 +276,31 @@ type rtpRewriter struct {
 	tsOff   uint32
 	lastSeq uint16
 	lastTS  uint32
-	gapTS   uint32
+	gapTS   uint32    // khoảng cách tối thiểu (một khung hình)
+	rate    uint32    // tần số đồng hồ RTP (90000 cho video, 48000 cho Opus)
+	lastAt  time.Time // lúc nhận gói gần nhất
 }
 
-func (r *rtpRewriter) apply(p *rtp.Packet) {
+func (r *rtpRewriter) apply(p *rtp.Packet, now time.Time) {
 	switch {
 	case !r.inited:
 		r.inited, r.ssrc = true, p.SSRC
 	case p.SSRC != r.ssrc:
+		// Encoder vừa khởi động lại. Timestamp phải nhảy đúng bằng thời gian thật đã trôi qua;
+		// nếu không, trình duyệt tưởng các khung hình mới "đến trễ" và tự tăng bộ đệm hiển thị.
+		gap := r.gapTS
+		if r.rate > 0 && !r.lastAt.IsZero() {
+			if real := uint32(now.Sub(r.lastAt).Seconds() * float64(r.rate)); real > gap {
+				gap = real
+			}
+		}
 		r.ssrc = p.SSRC
 		r.seqOff = r.lastSeq + 1 - p.SequenceNumber
-		r.tsOff = r.lastTS + r.gapTS - p.Timestamp
+		r.tsOff = r.lastTS + gap - p.Timestamp
 	}
 	p.SequenceNumber += r.seqOff
 	p.Timestamp += r.tsOff
-	r.lastSeq, r.lastTS = p.SequenceNumber, p.Timestamp
+	r.lastSeq, r.lastTS, r.lastAt = p.SequenceNumber, p.Timestamp, now
 }
 
 // MediaPipe chạy một tiến trình FFmpeg và chuyển các gói RTP nó phát ra cho WebRTC.
@@ -298,14 +320,14 @@ type MediaPipe struct {
 	stderr  []string
 }
 
-func newMediaPipe(name, ff string, gapTS uint32, onPacket func(*rtp.Packet), logf func(string, ...any)) (*MediaPipe, error) {
+func newMediaPipe(name, ff string, gapTS, rate uint32, onPacket func(*rtp.Packet), logf func(string, ...any)) (*MediaPipe, error) {
 	conn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
 	if err != nil {
 		return nil, err
 	}
 	conn.SetReadBuffer(8 << 20)
 	m := &MediaPipe{name: name, ff: ff, conn: conn, onPacket: onPacket, logf: logf}
-	m.rw.gapTS = gapTS
+	m.rw.gapTS, m.rw.rate = gapTS, rate
 	go m.readLoop()
 	return m, nil
 }
@@ -323,8 +345,9 @@ func (m *MediaPipe) readLoop() {
 		if p.Unmarshal(buf[:n]) != nil || p.PayloadType >= 72 && p.PayloadType <= 76 { // bỏ qua RTCP
 			continue
 		}
-		m.lastPkt.Store(time.Now().UnixNano())
-		m.rw.apply(&p)
+		now := time.Now()
+		m.lastPkt.Store(now.UnixNano())
+		m.rw.apply(&p, now)
 		m.onPacket(&p)
 	}
 }
@@ -436,6 +459,7 @@ func runAudio(ctx context.Context, pipe *MediaPipe, logf func(string, ...any)) {
 		err := platform.CaptureLoopback(ctx, func(f platform.AudioFormat) (io.Writer, error) {
 			pr, pw := io.Pipe()
 			args := []string{"-hide_banner", "-loglevel", "warning",
+				"-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer", // không đợi dò dữ liệu → âm thanh ra ngay
 				"-f", f.FFmpegFormat(), "-ar", fmt.Sprint(f.SampleRate), "-ac", fmt.Sprint(f.Channels), "-i", "pipe:0",
 				"-af", "aresample=48000:async=1", "-ac", "2",
 				"-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "10", "-b:a", "160k",

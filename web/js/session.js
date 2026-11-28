@@ -37,7 +37,7 @@ export class Session extends EventTarget {
 
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
 
-  async start(videoEl) {
+  async start(videoEl, audioEl) {
     const pc = this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     const vt = pc.addTransceiver('video', { direction: 'recvonly' });
     if (this.settings.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
@@ -51,19 +51,20 @@ export class Session extends EventTarget {
     };
     dc.onopen = () => { this.emit('open'); this.send(['hi']); };
 
-    const stream = new MediaStream();
     pc.ontrack = e => {
-      stream.addTrack(e.track);
-      // Bỏ bộ đệm chống giật: hiển thị khung hình ngay khi giải mã xong.
       this.receivers = [...(this.receivers || []), e.receiver];
       this.applySmooth(this.settings.buffer);
-      videoEl.srcObject = stream;
-      videoEl.play().catch(() => {
-        // Trình duyệt chặn tự phát có tiếng: phát không tiếng trước, chạm vào màn hình để bật tiếng.
+      // Hình và tiếng phát ở hai phần tử riêng (máy tính cũng gửi chúng thành hai luồng riêng):
+      // trình duyệt không giữ hình lại để chờ khớp với tiếng, nên hình luôn hiển thị ngay.
+      if (e.track.kind === 'video') {
         videoEl.muted = true;
+        videoEl.srcObject = new MediaStream([e.track]);
         videoEl.play().catch(() => {});
-        if (this.settings.audio) this.emit('needunmute');
-      });
+      } else if (audioEl) {
+        audioEl.srcObject = new MediaStream([e.track]);
+        // Trình duyệt chặn tự phát tiếng: chờ người dùng chạm vào màn hình.
+        audioEl.play().catch(() => this.emit('needunmute'));
+      }
     };
     pc.onconnectionstatechange = () => {
       const s = pc.connectionState;

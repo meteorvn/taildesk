@@ -73,8 +73,11 @@ func (t *Tray) Quit() {
 		close(t.quit)
 	}
 }
-func MessageBox(string, string) {}
-func OpenAppWindow(string)      {}
+func MessageBox(string, string)            {}
+func OpenAppWindow(string)                 {}
+func OpenClientWindow(string, string) bool { return false }
+func ShellOpen(string) bool                { return false }
+func Elevated() bool                       { return false }
 
 func ConfigureCmd(*exec.Cmd) {}
 func AttachKillJob(int)      {}

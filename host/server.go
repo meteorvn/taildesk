@@ -77,6 +77,10 @@ func (a *App) routes() http.Handler {
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("POST /api/admin/open-client", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		a.openWindow("client")
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("GET /admin", a.admin(func(w http.ResponseWriter, r *http.Request) {
 		http.ServeFile(w, r, filepath.Join(a.webDir, "admin.html"))
 	}))

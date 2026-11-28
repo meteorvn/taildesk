@@ -41,7 +41,7 @@
 <div class="wrap">
   <header class="topbar">
     <div class="brand"><img src="icons/icon.svg" width="38" height="38" alt=""><div><b>TailDesk Host</b><small id="ver">Điều khiển máy tính này từ xa</small></div></div>
-    <a class="btn ghost mini" href="/" target="_blank" title="Mở bản web để thử kết nối">Mở bản web</a>
+    <button class="btn mini" id="btnClient" title="Điều khiển một máy tính khác đang chạy TailDesk">Kết nối tới máy khác</button>
   </header>
 
   <div class="grid">
@@ -188,6 +188,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.del && confirm('Gỡ thiết bị này? Thiết bị sẽ phải nhập lại mã PIN.')) { await api('devices/' + b.dataset.del, 'DELETE'); refresh(); }
   if (b.hasAttribute('data-kick')) { await api('kick', 'POST'); refresh(); }
 });
+$('#btnClient').onclick = async () => { try { await api('open-client', 'POST'); } catch (e) { toast(e.message); } };
 $('#btnPin').onclick = async () => { await api('pin', 'POST'); refresh(); };
 $('#btnProbe').onclick = async () => { await api('probe', 'POST'); toast('Đang dò lại bộ mã hoá…'); refresh(); };
 $('#btnTs').onclick = async () => { try { await api('tailscale-login', 'POST'); toast('Đã mở trang đăng nhập Tailscale trong trình duyệt'); } catch (e) { toast(e.message); } };

@@ -37,6 +37,10 @@ export class InputController {
     this.lastPen = 0;
     this.locked = false;
     this.pendingMove = null;
+    this.pendingRel = [0, 0];
+    this._lastFlush = 0;
+    // Chrome/Edge (trang bảo mật): nhận chuyển động chuột ngay khi xảy ra, không gom theo khung hình.
+    this.rawMouse = 'onpointerrawupdate' in window;
     this.wheelAcc = { x: 0, y: 0 };
     this.lastInputType = settings.isTouch ? 'touch' : 'mouse';
     this.bottomInset = 0;          // phần màn hình bị bàn phím ảo + thanh phím che
@@ -184,13 +188,20 @@ export class InputController {
   }
 
   // ---------- Gửi ----------
-  moveAbs(x, y) {
-    this.pendingMove = [x, y];
-    if (!this._raf) this._raf = requestAnimationFrame(() => this.flush());
+  // Vị trí chuột được gửi NGAY (không chờ tới khung hình kế tiếp), tối đa 250 lần/giây.
+  moveAbs(x, y) { this.pendingMove = [x, y]; this.schedule(); }
+  moveRel(dx, dy) { this.pendingRel[0] += dx; this.pendingRel[1] += dy; this.schedule(); }
+  schedule() {
+    const wait = 4 - (now() - this._lastFlush);
+    if (wait <= 0) this.flush();
+    else if (!this._ft) this._ft = setTimeout(() => this.flush(), wait);
   }
   flush() {
-    this._raf = 0;
-    if (this.pendingMove) { this.send(['m', +this.pendingMove[0].toFixed(5), +this.pendingMove[1].toFixed(5)]); this.pendingMove = null; }
+    clearTimeout(this._ft); this._ft = 0;
+    const m = this.pendingMove, r = this.pendingRel;
+    if (m) { this.send(['m', +m[0].toFixed(5), +m[1].toFixed(5)]); this.pendingMove = null; this._lastFlush = now(); }
+    const dx = Math.trunc(r[0]), dy = Math.trunc(r[1]);
+    if (dx || dy) { r[0] -= dx; r[1] -= dy; this.send(['r', dx, dy]); this._lastFlush = now(); }
   }
   button(b, down) { this.flush(); this.send(['b', b, down ? 1 : 0]); }
   click(b = 0) { this.button(b, true); setTimeout(() => this.button(b, false), 30); }
@@ -200,6 +211,7 @@ export class InputController {
     const st = this.stage, on = (el, ev, fn, opt) => { el.addEventListener(ev, fn, opt); (this._h[ev] ||= []).push([el, fn, opt]); };
     on(st, 'pointerdown', e => this.pointerDown(e));
     on(st, 'pointermove', e => this.pointerMove(e));
+    if (this.rawMouse) on(st, 'pointerrawupdate', e => { if (e.pointerType === 'mouse') this.mouseMove(e); });
     on(st, 'pointerup', e => this.pointerUp(e));
     on(st, 'pointercancel', e => this.pointerUp(e, true));
     on(st, 'pointerleave', e => { if (e.pointerType === 'pen') this.pen('leave', e); });
@@ -215,6 +227,7 @@ export class InputController {
   detach() {
     for (const [ev, list] of Object.entries(this._h)) for (const [el, fn, opt] of list) el.removeEventListener(ev, fn, opt);
     this._h = {};
+    clearTimeout(this._ft);
     if (document.pointerLockElement) document.exitPointerLock();
   }
 
@@ -228,7 +241,7 @@ export class InputController {
     if (document.pointerLockElement) document.exitPointerLock();
   }
   // Được app Android gọi khi bắt chuột thật (pointer capture).
-  nativeRel(dx, dy) { this.send(['r', Math.round(dx), Math.round(dy)]); }
+  nativeRel(dx, dy) { this.moveRel(dx, dy); }
 
   // ---------- Chuột ----------
   pointerDown(e) {
@@ -246,13 +259,17 @@ export class InputController {
     if (e.pointerType === 'pen') return this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover');
     if (e.pointerType === 'touch') return this.touchMove(e);
     this.setInputType('mouse');
+    if (this.rawMouse) return; // đã xử lý ở pointerrawupdate
     if (this.locked) {
-      const evs = e.getCoalescedEvents?.() || [e];
       let dx = 0, dy = 0;
-      for (const c of evs) { dx += c.movementX; dy += c.movementY; }
-      if (dx || dy) this.send(['r', Math.round(dx), Math.round(dy)]);
+      for (const c of e.getCoalescedEvents?.() || [e]) { dx += c.movementX; dy += c.movementY; }
+      this.moveRel(dx, dy);
       return;
     }
+    this.mouseMove(e);
+  }
+  mouseMove(e) {
+    if (this.locked) { this.moveRel(e.movementX, e.movementY); return; }
     const p = this.toNorm(e.clientX, e.clientY);
     this.moveAbs(p.x, p.y);
   }

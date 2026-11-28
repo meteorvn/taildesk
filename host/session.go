@@ -49,6 +49,10 @@ type Session struct {
 	lastIDR    time.Time
 	sentShapes map[uintptr]bool
 	openOnce   sync.Once
+	closeOnce  sync.Once
+	startOnce  sync.Once
+	opened     chan struct{} // đóng khi kênh điều khiển đã mở
+	videoUp    atomic.Bool   // encoder đã chạy được ít nhất một lần
 	vsender    *webrtc.RTPSender
 	playoutID  atomic.Int32 // ID phần mở rộng RTP playout-delay đã thoả thuận (0 = không dùng)
 	cam        *platform.VirtualCamera
@@ -188,6 +192,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		app: a, ID: randomHex(6), Caller: caller, Started: time.Now(), settings: s,
 		pc: pc, inj: platform.NewInjector(), ctx: ctx, cancel: cancel,
 		monitors: monitors, mon: monitors[s.Monitor], sentShapes: map[uintptr]bool{},
+		opened: make(chan struct{}),
 	}
 	fail := func(err error) (*Session, *webrtc.SessionDescription, error) {
 		sess.Close("lỗi khởi tạo")
@@ -195,7 +200,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	}
 
 	mime := map[string]string{"h264": webrtc.MimeTypeH264, "h265": "video/H265", "av1": "video/AV1"}[s.Codec]
-	sess.video, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}, "video", "taildesk")
+	sess.video, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}, "video", "taildesk-video")
 	if err != nil {
 		return fail(err)
 	}
@@ -207,7 +212,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	go sess.readRTCP(vsender)
 
 	if s.Audio {
-		sess.audio, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "audio", "taildesk")
+		sess.audio, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2}, "audio", "taildesk-audio")
 		if err != nil {
 			return fail(err)
 		}
@@ -248,6 +253,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 			sess.inj.ReleaseAll()
 		case webrtc.PeerConnectionStateConnected:
 			sess.updatePlayoutID()
+			// Chỉ bật encoder khi đường truyền đã thông: khung hình chính đầu tiên tới được thiết bị ngay,
+			// không phải chờ khung hình chính kế tiếp (tới 4 giây) như trước.
+			sess.startOnce.Do(func() { go sess.firstStart() })
 		}
 	})
 
@@ -268,7 +276,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	}
 
 	// Khởi động bộ chụp/mã hoá hình.
-	sess.vpipe, err = newMediaPipe("Video", a.ffmpeg, 1500, func(p *rtp.Packet) {
+	sess.vpipe, err = newMediaPipe("Video", a.ffmpeg, 1500, 90000, func(p *rtp.Packet) {
 		if p.Marker {
 			sess.frames.Add(1)
 		}
@@ -281,11 +289,11 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	if err != nil {
 		return fail(err)
 	}
-	if err := sess.startVideo(); err != nil {
-		return fail(err)
+	if len(videoPlan(encs, s, sess.mon)) == 0 {
+		return fail(errors.New("không có bộ mã hoá video phù hợp cho màn hình này"))
 	}
 	if s.Audio {
-		sess.apipe, err = newMediaPipe("Audio", a.ffmpeg, 480, func(p *rtp.Packet) { sess.audio.WriteRTP(p) }, a.logf)
+		sess.apipe, err = newMediaPipe("Audio", a.ffmpeg, 480, 48000, func(p *rtp.Packet) { sess.audio.WriteRTP(p) }, a.logf)
 		if err == nil {
 			go runAudio(ctx, sess.apipe, a.logf)
 		}
@@ -306,19 +314,35 @@ func (s *Session) startVideo() error {
 	mon, set := s.mon, s.settings
 	s.mu.Unlock()
 	var lastErr error
-	for _, att := range videoPlan(s.app.Encoders(), set, mon) {
-		args := buildVideoArgs(att, mon, set, s.vpipe.Port())
-		if err := s.vpipe.Start(args, nil, 6*time.Second); err != nil {
-			s.app.logf("Video %s thất bại: %v", att, err)
-			lastErr = err
-			continue
+	plan := videoPlan(s.app.Encoders(), set, mon)
+	key := func(att videoAttempt) string { return fmt.Sprintf("%s|gpu%d|%s", att, mon.Adapter, set.Codec) }
+	// Lượt 1 bỏ qua những cách đã biết là không chạy trên máy này (đổi màn hình/chất lượng nhanh hơn);
+	// lượt 2 thử lại tất cả, phòng khi lần trước chỉ hỏng tạm thời.
+	for pass := 0; pass < 2; pass++ {
+		var failed []string
+		for _, att := range plan {
+			if (pass == 0) == s.app.attemptBad(key(att)) {
+				continue
+			}
+			args := buildVideoArgs(att, mon, set, s.vpipe.Port())
+			if err := s.vpipe.Start(args, nil, 6*time.Second); err != nil {
+				if s.ctx.Err() != nil {
+					return s.ctx.Err()
+				}
+				s.app.logf("Video %s thất bại: %v", att, err)
+				lastErr = err
+				failed = append(failed, key(att))
+				continue
+			}
+			s.app.markAttempts(failed, key(att))
+			s.mu.Lock()
+			s.encoder = att.String()
+			s.lastIDR = time.Now()
+			s.mu.Unlock()
+			s.videoUp.Store(true)
+			s.app.logf("Video: %s, %s %dfps %dkbps, %s", att, strings.ToUpper(set.Codec), set.FPS, set.Kbps, mon.Name)
+			return nil
 		}
-		s.mu.Lock()
-		s.encoder = att.String()
-		s.lastIDR = time.Now()
-		s.mu.Unlock()
-		s.app.logf("Video: %s, %s %dfps %dkbps, %s", att, strings.ToUpper(set.Codec), set.FPS, set.Kbps, mon.Name)
-		return nil
 	}
 	if lastErr == nil {
 		return errors.New("không có bộ mã hoá video phù hợp cho màn hình này")
@@ -338,8 +362,12 @@ func (s *Session) readRTCP(sender *webrtc.RTPSender) {
 		for _, p := range pkts {
 			switch p.(type) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
+				// Encoder tự phát khung hình chính mỗi 4 giây. Khởi động lại mất khoảng 0,5–1 giây,
+				// nên chỉ làm khi khung hình chính kế tiếp còn xa hơn 1,2 giây.
+				const gop = 4 * time.Second
 				s.mu.Lock()
-				due := time.Since(s.lastIDR) > 4*time.Second && time.Since(s.Started) > 3*time.Second
+				since := time.Since(s.lastIDR)
+				due := s.videoUp.Load() && since > 1500*time.Millisecond && gop-since%gop > 1200*time.Millisecond
 				if due {
 					s.lastIDR = time.Now()
 				}
@@ -361,7 +389,7 @@ func (s *Session) watchdog() {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			if !s.vpipe.Healthy(4 * time.Second) {
+			if s.videoUp.Load() && !s.vpipe.Healthy(4*time.Second) {
 				s.app.logf("Video bị gián đoạn – khởi động lại")
 				if ms, err := platform.ListMonitors(); err == nil {
 					s.mu.Lock()
@@ -438,6 +466,7 @@ func (s *Session) onOpen() {
 	if !first {
 		return
 	}
+	close(s.opened)
 	s.updatePlayoutID()
 	s.sendMonitors()
 	s.app.notify("TailDesk", s.Caller.Name+" đã kết nối")
@@ -650,12 +679,10 @@ func (s *Session) switchMonitor(i int) {
 
 // Close kết thúc phiên và giải phóng tài nguyên.
 func (s *Session) Close(reason string) {
-	s.mu.Lock()
-	if s.ctx.Err() != nil {
-		s.mu.Unlock()
-		return
-	}
-	s.mu.Unlock()
+	s.closeOnce.Do(func() { s.close(reason) })
+}
+
+func (s *Session) close(reason string) {
 	s.send("bye", reason)
 	s.cancel()
 	s.inj.ReleaseAll()
@@ -759,4 +786,19 @@ func (s *Session) updatePlayoutID() {
 	if s.playoutID.Swap(id) != id {
 		s.app.logf("Hiển thị tức thì (playout-delay=0): %v", id > 0)
 	}
+}
+
+// firstStart bật encoder ngay khi kết nối thông. Nếu không bật được, báo lý do cho thiết bị rồi đóng phiên.
+func (s *Session) firstStart() {
+	err := s.startVideo()
+	if err == nil || s.ctx.Err() != nil {
+		s.sendMonitors() // cập nhật tên encoder cho thiết bị
+		return
+	}
+	s.app.logf("Không tạo được hình cho %s: %v", s.Caller.Name, err)
+	select { // chờ kênh điều khiển mở để gửi được lý do
+	case <-s.opened:
+	case <-time.After(3 * time.Second):
+	}
+	s.Close(err.Error())
 }

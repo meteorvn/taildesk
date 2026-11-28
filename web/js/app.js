@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.0.0';
+const VERSION = '1.1.0';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -165,7 +165,15 @@ async function editHost(h = {}) {
       const nm = f.get('name').trim();
       if (nm) { nh.name = nm; nh.customName = true; } else { nh.customName = false; }
       const btn = e.target.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Đang kiểm tra…';
-      try { const i = await api.info(nh); if (!nm) nh.name = i.name; }
+      try {
+        const i = await api.info(nh);
+        if (api.env.pcClient && i.id === api.env.selfHost?.hostId) {
+          sh.querySelector('#formErr').innerHTML = '<div class="err">Đây là địa chỉ của chính máy này. Hãy nhập địa chỉ của máy tính khác đang chạy TailDesk.</div>';
+          btn.disabled = false; btn.textContent = 'Lưu';
+          return;
+        }
+        if (!nm) nh.name = i.name;
+      }
       catch (err) { if (!nh.name) nh.name = nh.address; toast('Chưa kết nối được – vẫn lưu lại. ' + err.message, 4500); }
       try { close(await api.saveHost(nh)); } catch (err) { sh.querySelector('#formErr').innerHTML = `<div class="err">${esc(err.message)}</div>`; btn.disabled = false; btn.textContent = 'Lưu'; }
     };
@@ -270,7 +278,8 @@ function helpSheet() {
       <ul><li>Lực nhấn, độ nghiêng, đầu tẩy và nút bên được gửi tới Windows Ink. Khi đang dùng bút, chạm bằng tay bị bỏ qua.</li></ul>
       <h3>Bàn phím & chuột thật</h3>
       <ul><li><b>Ctrl+Alt+Shift+M</b> thanh công cụ · <b>+S</b> thông số · <b>+Z</b> khoá/thả chuột cho game · <b>+Q</b> ngắt kết nối</li>
-      <li>Trong game bắn súng, bật “Chế độ game” để khoá chuột (di chuyển tương đối, không bị lệch).</li></ul>
+      <li>Trong game bắn súng, bật “Chế độ game” để khoá chuột (di chuyển tương đối, không bị lệch).</li>
+      <li>Bật “Toàn màn hình” để phím Windows, Alt+Tab, Esc được gửi sang máy đang điều khiển. Giữ Esc để thoát toàn màn hình.</li></ul>
     </div>
     <div class="sheet-actions"><button class="btn" data-close>Đã hiểu</button></div>`, (sh, close) => sh.querySelector('[data-close]').onclick = () => close());
 }
@@ -316,7 +325,8 @@ async function connect(h) {
   const [maxW, maxH] = resolutionLimit(settings.resolution);
   const video = $('#video');
   const audio = settings.audioOut !== 'host';
-  video.muted = !audio;
+  const audioEl = $('#audio');
+  video.muted = true; audioEl.muted = false;
   session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
@@ -372,7 +382,7 @@ async function connect(h) {
   session.addEventListener('clip', e => onClip(e.detail));
   session.addEventListener('needunmute', () => {
     toast('Chạm vào màn hình để bật âm thanh', 4000);
-    $('#stage').addEventListener('pointerdown', () => { video.muted = false; video.play().catch(() => {}); }, { once: true, capture: true });
+    $('#stage').addEventListener('pointerdown', () => { audioEl.play().catch(() => {}); }, { once: true, capture: true });
   });
   session.addEventListener('bye', e => endSession(e.detail));
   session.addEventListener('state', e => {
@@ -382,7 +392,7 @@ async function connect(h) {
   session.addEventListener('closed', e => endSession(e.detail));
 
   try {
-    const res = await session.start(video);
+    const res = await session.start(video, audioEl);
     setConn(`Đang kết nối tới ${inf.name}…`, `Codec ${res.codec.toUpperCase()} · đang chờ hình đầu tiên`);
     video.addEventListener('playing', () => setConn('', '', false), { once: true });
     setTimeout(() => { if (session && !session.closed && session.pc?.connectionState !== 'connected') session.close('Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 41998 trên máy host.'); }, 15000);
@@ -449,6 +459,7 @@ function doEndSession(reason) {
   media.cam = media.mic = false; updateMediaButtons();
   input = null; keyboard = null; hello = null;
   const v = $('#video'); v.srcObject = null;
+  $('#audio').srcObject = null;
   $('#toolbar').classList.add('hidden');
   $('#statsBox').classList.add('hidden');
   $('#cursor').style.display = 'none';
@@ -584,7 +595,7 @@ function qualitySheet() {
     const buffer = s.smooth === 'on';
     session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, zeroDelay: !buffer, audioOut: s.audioOut }]);
     session?.applySmooth(buffer);
-    if (session?.settings.audio) $('#video').muted = s.audioOut === 'host';
+    if (session?.settings.audio) $('#audio').muted = s.audioOut === 'host';
     if (s.audioOut !== 'host' && !session?.settings.audio) toast('Kết nối lại để nghe âm thanh trên thiết bị này', 3500);
     Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth: s.smooth, audioOut: s.audioOut }); saveSettings();
     input?.renderCursor();
@@ -673,7 +684,8 @@ $('#tbStats').classList.toggle('on', settings.showStats);
 
 (async () => {
   await api.detectEnv();
-  $('#envLabel').textContent = api.env.native ? 'Ứng dụng Android / Chromebook' : api.env.mode === 'nas' ? 'Bản web trên NAS' : api.env.selfHost ? 'Mở trực tiếp từ máy tính' : 'Bản web';
+  $('#envLabel').textContent = api.env.native ? 'Ứng dụng Android / Chromebook' : api.env.mode === 'nas' ? 'Bản web trên NAS' : api.env.pcClient ? 'Ứng dụng Windows · kết nối tới máy khác' : api.env.selfHost ? 'Mở trực tiếp từ máy tính' : 'Bản web';
+  if (api.env.pcClient) document.title = 'TailDesk – Kết nối tới máy khác';
   renderHome();
   // Liên kết nhanh: ?add=ip[:port]&name=… (dùng từ bảng điều khiển của host)
   const q = new URLSearchParams(location.search);
