@@ -113,6 +113,9 @@ svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width:
 .menu-list a { border: 1px solid var(--line); background: var(--card); border-radius: 12px; padding: 11px 14px; display: flex; flex-direction: column; gap: 2px; min-height: 48px; color: var(--text); text-decoration: none; word-break: break-all; }
 .menu-list a small { color: var(--muted); font-size: 12px; word-break: normal; }
 .help p { margin: 8px 0 0; }
+.media-line { font-size: 12.5px; color: var(--muted); margin-top: 7px; line-height: 1.45; min-height: 18px; }
+.media-line.ok { color: var(--accent2); }
+.media-line.warn { color: #ffb454; }
 .help { color: var(--muted); font-size: 13.5px; }
 .help h3 { color: var(--text); font-size: 14.5px; margin: 16px 0 6px; }
 .help ul { margin: 0; padding-left: 18px; }

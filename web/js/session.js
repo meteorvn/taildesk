@@ -52,10 +52,13 @@ export class Session extends EventTarget {
     } catch {}
     // Kênh điều khiển: có thứ tự, đáng tin cậy (phím/nút không bao giờ bị mất).
     const dc = this.dc = pc.createDataChannel('input', { ordered: true });
+    // Máy tính bản cũ (trước 1.2.5) gửi tin dạng nhị phân → phải giải mã thành chữ trước khi đọc.
+    dc.binaryType = 'arraybuffer';
+    const utf8 = new TextDecoder();
     dc.onmessage = e => {
       if (this.closed) return;
       let k, v;
-      try { [k, v] = JSON.parse(e.data); } catch { return; }
+      try { [k, v] = JSON.parse(typeof e.data === 'string' ? e.data : utf8.decode(e.data)); } catch { return; }
       if (k === 'answer' && this._answerWait) { this._answerWait(v); this._answerWait = null; return; }
       this.emit(k, v);
     };

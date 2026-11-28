@@ -6,8 +6,11 @@ package platform
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"os"
 	"os/exec"
+	"path/filepath"
 )
 
 var errUnsupported = errors.New("chỉ hỗ trợ Windows")
@@ -99,17 +102,73 @@ func (*Gamepads) Update(int, XUSBReport, func(large, small uint8)) error { retur
 func (*Gamepads) Remove(int)                                             {}
 func (*Gamepads) Close()                                                 {}
 
-type VirtualCamera struct{ W, H int }
+// Camera ảo / micro ảo giả lập để chạy thử: khi đặt biến TAILDESK_TEST_DIR, khung hình và âm thanh nhận
+// được sẽ được đếm và ghi vào thư mục đó (camera.txt, camera.bgr, mic.txt) cho kịch bản kiểm thử đọc.
+type VirtualCamera struct {
+	W, H   int
+	Note   string
+	frames int
+}
 
-func NewVirtualCamera(int, int, float32) (*VirtualCamera, error) { return nil, errUnsupported }
-func (*VirtualCamera) Send([]byte)                               {}
-func (*VirtualCamera) Close()                                    {}
+func testDir() string { return os.Getenv("TAILDESK_TEST_DIR") }
+
+func NewVirtualCamera(w, h int, _ float32) (*VirtualCamera, error) {
+	if testDir() == "" {
+		return nil, errUnsupported
+	}
+	return &VirtualCamera{W: w, H: h}, nil
+}
+func (c *VirtualCamera) Send(bgr []byte) {
+	c.frames++
+	if c.frames%10 == 1 {
+		os.WriteFile(filepath.Join(testDir(), "camera.bgr"), bgr, 0o600)
+	}
+	os.WriteFile(filepath.Join(testDir(), "camera.txt"), []byte(fmt.Sprint(c.frames)), 0o600)
+}
+func (*VirtualCamera) Close()        {}
+func (c *VirtualCamera) InUse() bool { return c != nil && c.frames > 60 }
+func VirtualCameraInstalled() bool   { return testDir() != "" }
+
+type DefaultMic struct {
+	Console string `json:"console"`
+	Comm    string `json:"comm"`
+}
+
+func UseVirtualMicAsDefault() (*DefaultMic, string, error) {
+	if testDir() == "" {
+		return nil, "", errUnsupported
+	}
+	os.WriteFile(filepath.Join(testDir(), "defaultmic.txt"), []byte("CABLE Output"), 0o600)
+	return &DefaultMic{Console: "mic-that", Comm: "mic-that"}, "CABLE Output (thử)", nil
+}
+func RestoreDefaultMic(prev *DefaultMic) error {
+	if prev != nil && testDir() != "" {
+		os.WriteFile(filepath.Join(testDir(), "defaultmic.txt"), []byte(prev.Console), 0o600)
+	}
+	return nil
+}
 
 var VirtualMicNames = []string{"CABLE Input"}
 
-func HasVirtualMic() bool { return false }
+func HasVirtualMic() bool { return testDir() != "" }
 func PlayToDevice(ctx context.Context, names []string, ready func(AudioFormat, string) (io.Reader, error)) error {
-	return errUnsupported
+	if testDir() == "" {
+		return errUnsupported
+	}
+	r, err := ready(AudioFormat{SampleRate: 48000, Channels: 2, Bits: 32, Float: true}, "CABLE Input (thử)")
+	if err != nil {
+		return err
+	}
+	buf, total := make([]byte, 19200), 0
+	for ctx.Err() == nil {
+		n, err := r.Read(buf)
+		total += n
+		os.WriteFile(filepath.Join(testDir(), "mic.txt"), []byte(fmt.Sprint(total)), 0o600)
+		if err != nil {
+			return err
+		}
+	}
+	return nil
 }
 func SetSpeakerMute(bool) (bool, error) { return false, errUnsupported }
 

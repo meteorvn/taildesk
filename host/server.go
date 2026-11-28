@@ -298,6 +298,10 @@ func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
 			"defaultFps": cfg.DefaultFPS, "defaultKbps": cfg.DefaultKbps, "defaultMode": cfg.DefaultMode, "audio": cfg.Audio,
 		},
 		"pen": platform.PenSupported(), "logs": logs, "exe": exe, "https": a.tls.State(),
+		"extras": map[string]bool{
+			"camera": platform.VirtualCameraInstalled(), "mic": platform.HasVirtualMic(),
+			"gamepad": mediaCaps()["gamepad"], "display": platform.VirtualDisplayAvailable(),
+		},
 	})
 }
 

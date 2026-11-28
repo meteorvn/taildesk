@@ -42,6 +42,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Tay cầm chơi game**: tay cầm nối với điện thoại/máy tính bảng thành tay cầm Xbox 360 trên máy tính (driver ViGEmBus), có rung.
 - **Âm thanh phát ở**: thiết bị, máy tính hoặc cả hai.
 - **Bản web chạy được cả HTTP lẫn HTTPS trên cùng cổng 41990**: trình duyệt chỉ cho dùng camera, micro, clipboard trên trang https. Mở `https://<địa-chỉ-máy>:41990` (chứng chỉ tự ký, trình duyệt cảnh báo một lần), hoặc bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển để mở bằng tên máy `…ts.net` mà không bị cảnh báo.
+- **Menu “Âm thanh, camera”**: chọn ngay trong phiên việc tiếng phát ở thiết bị, ở máy tính hay cả hai; máy tính dùng micro, camera của nó hay của thiết bị. Khi dùng micro của thiết bị, TailDesk tạm đặt micro ảo làm micro mặc định của Windows và trả lại khi tắt. Menu hiện trạng thái do máy tính báo về (đang nhận hình/tiếng, hay thiếu thành phần nào).
 - **Camera và micro của thiết bị thành camera/micro ảo trên máy tính**: camera hiện tên "DirectShow Softcam" (Zoom, Meet, Discord, OBS). Micro phát vào VB-CABLE, trong ứng dụng chọn micro "CABLE Output".
 - **Bảo mật**:
   - Host chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10). Tường lửa Windows cũng chỉ mở cho các dải này.
@@ -114,6 +115,9 @@ iscc installer\taildesk.iss
 # Android
 cd android && ./gradlew assembleRelease
 ```
+
+### Chạy thử host không cần Windows
+`go build -tags tdtest` tạo bản host dùng hình mẫu của FFmpeg thay cho màn hình thật và coi mọi địa chỉ là mạng nội bộ. Bản này chạy được trên Linux, đủ để thử trọn một phiên WebRTC thật với trình duyệt (kết nối, điều khiển, camera, micro). Đặt `TAILDESK_TEST_DIR=<thư mục>` để camera ảo/micro ảo giả lập ghi số khung hình và số byte nhận được ra file. Bản phát hành không chứa các đoạn mã này.
 
 ### Cấu trúc thư mục
 ```

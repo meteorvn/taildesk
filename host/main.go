@@ -21,7 +21,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.2.4"
+var Version = "1.2.5"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -44,8 +44,13 @@ type App struct {
 	dispMu    sync.Mutex
 	dispSaved []platform.SavedDisplay
 	dispTimer *time.Timer
-	probing   bool
-	logs      []string
+
+	// Micro mặc định của Windows đang được mượn cho micro của thiết bị (media_in.go).
+	micMu    sync.Mutex
+	micPrev  *platform.DefaultMic
+	micOwner *Session
+	probing  bool
+	logs     []string
 }
 
 func (a *App) logf(format string, args ...any) {
@@ -278,6 +283,7 @@ func main() {
 		a.logf("FFmpeg %s tại %s", a.ffver, a.ffmpeg)
 	}
 	go a.ProbeEncoders(false)
+	go a.restoreMicAfterCrash()
 
 	c := cfg.Get()
 	if udp, err := net.ListenUDP("udp", &net.UDPAddr{Port: c.UDPPort}); err == nil {
@@ -318,6 +324,7 @@ func main() {
 			s.Close("Máy host đã tắt TailDesk")
 		}
 		a.restoreDisplaysNow() // không để màn hình thật bị tắt khi TailDesk thoát
+		a.restoreMic(nil)
 		time.Sleep(300 * time.Millisecond)
 		os.Exit(0)
 	}

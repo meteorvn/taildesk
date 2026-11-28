@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.4';
+const VERSION = '1.2.5';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,7 +15,7 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', gamepad: true, displayMode: 'ask', localZoom: true,
+  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, gamepad: true, displayMode: 'ask', localZoom: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
@@ -338,6 +338,9 @@ function helpSheet() {
       <li>Tắt nút “Zoom: máy này”: mọi thao tác chạm (nhiều ngón, vuốt, chụm, giữ lâu) được gửi nguyên sang máy tính, như thể máy tính có màn hình cảm ứng</li></ul>
       <h3>Bút stylus</h3>
       <ul><li>Lực nhấn, độ nghiêng, đầu tẩy và nút bên được gửi tới Windows Ink. Khi đang dùng bút, chạm bằng tay bị bỏ qua.</li></ul>
+      <h3>Âm thanh, micro, camera</h3>
+      <ul><li>Nút “Âm thanh, camera” trên thanh công cụ: chọn tiếng phát ở đâu, và máy tính dùng micro, camera của nó hay của thiết bị này.</li>
+      <li>Dùng micro của thiết bị: máy tính cần cài “Micro ảo” (VB-CABLE). Dùng camera của thiết bị: máy tính cần cài “Camera ảo”, rồi chọn camera “DirectShow Softcam” trong ứng dụng.</li></ul>
       <h3>Camera, micro trên bản web</h3>
       <ul><li>Trình duyệt chỉ cho dùng camera, micro khi trang chạy <b>https://</b>. Máy tính chạy TailDesk có sẵn bản HTTPS ở cùng địa chỉ và cổng: <b>https://địa-chỉ-máy:41990</b>.</li>
       <li>Mở bằng địa chỉ IP thì trình duyệt cảnh báo một lần. Muốn không bị cảnh báo: bật <b>HTTPS Certificates</b> trong Tailscale và bật “Dùng chứng chỉ HTTPS của Tailscale” trong TailDesk trên máy tính, rồi mở bằng tên máy (…ts.net).</li>
@@ -353,7 +356,7 @@ function helpSheet() {
 // ================= PHIÊN ĐIỀU KHIỂN =================
 let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null, pads = null;
 let curHost = null, curInfo = null; // máy đang kết nối và thông tin của nó
-const media = { cam: false, mic: false, facing: 'user' };
+const media = { cam: false, mic: false, facing: 'user', status: null, render: null, told: {} };
 
 function setConn(title, detail = '', show = true) {
   $('#connecting').classList.toggle('hidden', !show);
@@ -415,9 +418,9 @@ async function connect(h) {
   const [clientW, clientH] = clientScreen();
   const [maxW, maxH] = display !== 'clone' ? [0, 0] : resolutionLimit(settings.resolution);
   const video = $('#video');
-  const audio = settings.audioOut !== 'host';
+  const audio = true; // luôn mở đường tiếng: đổi nơi phát giữa phiên không phải kết nối lại
   const audioEl = $('#audio');
-  video.muted = true; audioEl.muted = false;
+  video.muted = true; audioEl.muted = settings.audioOut === 'host';
   session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
@@ -455,6 +458,7 @@ async function connect(h) {
   });
   session.addEventListener('rumble', e => pads?.rumble(e.detail));
   session.addEventListener('mediainfo', e => onMediaInfo(e.detail));
+  session.addEventListener('media', e => onMediaStatus(e.detail));
   session.addEventListener('hello', e => onHello(e.detail));
   session.addEventListener('cur', e => input.onCursor(e.detail));
   let prevCaret = false;
@@ -550,7 +554,7 @@ function doEndSession(reason) {
   session = null;
   input?.detach(); keyboard?.detach(); keyboard?.hideSoft();
   pads?.stop(); pads = null;
-  media.cam = media.mic = false; updateMediaButtons();
+  media.cam = media.mic = false; media.status = null; media.told = {}; updateMediaButtons();
   input = null; keyboard = null; hello = null;
   const v = $('#video'); v.srcObject = null;
   $('#audio').srcObject = null;
@@ -665,35 +669,119 @@ $('#tbZoomMode').onclick = () => {
 updateZoomMode();
 $('#tbQuality').onclick = () => qualitySheet();
 
-// ---------- Camera / micro của thiết bị → camera ảo / micro ảo trên máy tính ----------
-function updateMediaButtons() {
-  $('#tbCam').classList.toggle('on', media.cam);
-  $('#tbMic').classList.toggle('on', media.mic);
-  $('#tbCamFlip').classList.toggle('hidden', !media.cam);
+// ---------- Âm thanh & camera: dùng thiết bị của máy tính hay của thiết bị này ----------
+function updateMediaButtons() { $('#tbMedia').classList.toggle('on', media.cam || media.mic); }
+const hostHasMediaMenu = () => !!hello?.caps?.mediaMenu; // máy tính từ bản 1.2.5: nhận lệnh bật/tắt và báo trạng thái
+function sendMediaState() { session?.send(['media', { cam: media.cam, mic: media.mic, micDefault: settings.micDefault !== false }]); }
+
+function setAudioOut(v) {
+  settings.audioOut = v; saveSettings();
+  $('#audio').muted = v === 'host';
+  if (v !== 'host') $('#audio').play().catch(() => {});
+  if (hostHasMediaMenu()) session?.send(['aout', v]);
+  else session?.send(['q', { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, maxW: 0, maxH: 0, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor, smooth: smoothOn(), zeroDelay: settings.smooth !== 'on', audioOut: v }]);
 }
-async function toggleMedia(kind) {
-  if (!session) return;
-  const caps = hello?.caps || {};
-  const want = !media[kind];
+
+// Bật/tắt camera hoặc micro của thiết bị này. Trả về true nếu đã đổi được.
+async function setClientMedia(kind, want, facing) {
+  if (!session) return false;
   if (want && needsHttps() && !navigator.mediaDevices?.getUserMedia) {
-    toggleToolbar(false);
-    return httpsSheet(curHost, curInfo, (kind === 'cam' ? 'Camera' : 'Micro') + ' cần trang HTTPS');
+    closeSheet(null); toggleToolbar(false);
+    httpsSheet(curHost, curInfo, (kind === 'cam' ? 'Camera' : 'Micro') + ' cần trang HTTPS');
+    return false;
   }
-  if (want && kind === 'cam' && caps.virtualCam === false) toast('Máy tính chưa cài camera ảo. Chạy lại bộ cài TailDesk và chọn mục “Camera ảo”.', 5000);
-  if (want && kind === 'mic' && caps.virtualMic === false) toast('Máy tính chưa cài micro ảo (VB-CABLE). Chạy lại bộ cài TailDesk và chọn mục “Micro ảo”.', 5000);
+  let ok = true;
   try {
-    if (kind === 'cam') await session.setCamera(want, media.facing); else await session.setMic(want);
+    if (kind === 'cam') { await session.setCamera(want, facing || media.facing); if (facing) media.facing = facing; }
+    else await session.setMic(want);
     media[kind] = want;
-    if (!want) toast(kind === 'cam' ? 'Đã tắt camera' : 'Đã tắt micro', 1500);
+    delete media.told[kind];
   } catch (e) {
-    const msg = e.name === 'NotAllowedError' ? 'Bạn chưa cho phép dùng ' + (kind === 'cam' ? 'camera' : 'micro') : e.name === 'NotFoundError' ? 'Thiết bị này không có ' + (kind === 'cam' ? 'camera' : 'micro') : e.message;
-    toast(msg, 4500);
+    ok = false;
+    const what = kind === 'cam' ? 'camera' : 'micro';
+    toast(e.name === 'NotAllowedError' ? `Bạn chưa cho phép dùng ${what}. Hãy cho phép trong cài đặt của trình duyệt hoặc của ứng dụng.` : e.name === 'NotFoundError' || e.name === 'OverconstrainedError' ? `Thiết bị này không có ${what} phù hợp` : e.name === 'NotReadableError' ? `Một ứng dụng khác đang dùng ${what} của thiết bị này` : e.message, 5000);
   }
-  updateMediaButtons();
+  sendMediaState(); updateMediaButtons(); media.render?.();
+  return ok;
 }
+
+// Diễn giải trạng thái do máy tính báo về thành một dòng dễ hiểu. Trả về [kiểu, nội dung]; kiểu: '' | 'ok' | 'warn'.
+function camLine() {
+  if (!media.cam) return ['', 'Ứng dụng trên máy tính đang dùng camera của chính máy tính.'];
+  const pick = 'Trong ứng dụng trên máy tính, chọn camera “DirectShow Softcam”.';
+  const c = media.status?.cam;
+  if (!hostHasMediaMenu() || !c) return ['', 'Đang gửi hình sang máy tính. ' + pick];
+  if (c.err) return ['warn', 'Máy tính chưa dùng được camera này: ' + c.err];
+  if (!c.track) return c.waited > 6 ? ['warn', 'Máy tính chưa nhận được hình từ thiết bị này. Hãy tắt rồi bật lại; nếu vẫn vậy thì ngắt và kết nối lại.'] : ['', 'Đang gửi hình sang máy tính…'];
+  if (c.fps < 1) return c.waited > 10 ? ['warn', 'Máy tính nhận được dữ liệu nhưng chưa giải mã ra hình. Hãy tắt rồi bật lại.'] : ['', 'Máy tính đang chuẩn bị hình…'];
+  return ['ok', `Máy tính đang nhận hình (${Math.round(c.fps)} hình/giây). ` + (c.inUse ? 'Có ứng dụng trên máy tính đang dùng camera này.' : pick) + (c.note ? ' Lưu ý: ' + c.note + '.' : '')];
+}
+function micLine() {
+  if (!media.mic) return ['', 'Ứng dụng trên máy tính đang dùng micro của chính máy tính.'];
+  const pick = 'Trong ứng dụng trên máy tính, chọn micro “CABLE Output”.';
+  const m = media.status?.mic;
+  if (!hostHasMediaMenu() || !m) return ['', 'Đang gửi tiếng sang máy tính. ' + pick];
+  if (m.err) return ['warn', 'Máy tính chưa dùng được micro này: ' + m.err];
+  if (!m.track) return m.waited > 6 ? ['warn', 'Máy tính chưa nhận được tiếng từ thiết bị này. Hãy tắt rồi bật lại; nếu vẫn vậy thì ngắt và kết nối lại.'] : ['', 'Đang gửi tiếng sang máy tính…'];
+  if (!m.flow && m.waited > 8) return ['warn', 'Máy tính chưa nhận được tiếng. Hãy tắt rồi bật lại.'];
+  if (m.default) return ['ok', `Máy tính đang nhận tiếng. Micro mặc định của Windows hiện là “${m.default}”, nên ứng dụng dùng micro mặc định sẽ nghe được ngay.`];
+  if (m.defaultErr) return ['warn', `Máy tính đang nhận tiếng, nhưng không đổi được micro mặc định (${m.defaultErr}). ${pick}`];
+  return ['ok', 'Máy tính đang nhận tiếng. ' + pick];
+}
+
+function onMediaStatus(st) {
+  media.status = st;
+  media.render?.();
+  if (media.render) return; // đang mở menu: trạng thái đã hiện ngay trong đó
+  for (const [kind, line, icon] of [['cam', camLine(), '📷'], ['mic', micLine(), '🎤']]) {
+    if (!media[kind] || !line[0] || media.told[kind] === line[0]) continue;
+    media.told[kind] = line[0]; // mỗi lần đổi trạng thái chỉ báo một lần
+    toast(`${icon} ${line[1]}`, line[0] === 'warn' ? 7000 : 4500);
+  }
+}
+
+function mediaSheet() {
+  toggleToolbar(false);
+  const camVal = () => media.cam ? media.facing : 'off';
+  openSheet(`
+    <h2>Âm thanh & camera</h2>
+    <p class="sub">Chọn dùng loa, micro, camera của máy tính hay của thiết bị này. Đổi được ngay trong lúc đang kết nối.</p>
+    <div class="field"><label>🔊 Tiếng của máy tính phát ra ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}</div>
+    <div class="field"><label>🎤 Máy tính dùng micro của</label>${seg('mic', [['off', '🖥️ Máy tính'], ['on', '📱 Thiết bị này']], media.mic ? 'on' : 'off')}
+      <div class="media-line" id="micLine"></div></div>
+    <label class="switch"><span>Tự đặt làm micro mặc định của Windows<small>Ứng dụng trên máy tính nghe được ngay, không phải chọn lại micro. Khi tắt hoặc ngắt kết nối, micro cũ được trả lại.</small></span><input type="checkbox" id="micDefault" ${settings.micDefault !== false ? 'checked' : ''}></label>
+    <div class="field" style="margin-top:14px"><label>📷 Máy tính dùng camera của (thiết bị này: camera trước hoặc sau)</label>${seg('cam', [['off', '🖥️ Máy tính'], ['user', '📱 Trước'], ['environment', '📱 Sau']], camVal())}
+      <div class="media-line" id="camLine"></div></div>
+    <div class="sheet-actions"><button class="btn" data-close>Xong</button></div>`,
+  (sh, close) => {
+    const setSeg = (name, v) => sh.querySelectorAll(`[data-seg=${name}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === v));
+    const render = media.render = () => {
+      if (!sh.querySelector('#camLine')) { media.render = null; return; } // menu đã đóng
+      for (const [id, [cls, text]] of [['#camLine', camLine()], ['#micLine', micLine()]]) {
+        const el = sh.querySelector(id);
+        el.className = 'media-line ' + cls;
+        el.textContent = (cls === 'ok' ? '✓ ' : cls === 'warn' ? '⚠ ' : '') + text;
+      }
+      setSeg('cam', camVal()); setSeg('mic', media.mic ? 'on' : 'off');
+    };
+    bindSegs(sh, async (k, v) => {
+      if (k === 'audioOut') return setAudioOut(v);
+      if (k === 'mic') await setClientMedia('mic', v === 'on');
+      if (k === 'cam') await setClientMedia('cam', v !== 'off', v === 'off' ? null : v);
+      render();
+    });
+    sh.querySelector('#micDefault').onchange = e => { settings.micDefault = e.target.checked; saveSettings(); sendMediaState(); };
+    sh.querySelector('[data-close]').onclick = () => close();
+    render();
+  }).then(() => { media.render = null; });
+}
+
 function onMediaInfo(m) {
-  if (m.camera) toast(m.camera === 'ok' ? '📷 Camera đang được dùng làm camera ảo “DirectShow Softcam” trên máy tính' : 'Camera ảo: ' + m.camera, 4500);
-  if (m.mic) toast(m.mic.startsWith('ok:') ? '🎤 Micro đang phát vào máy tính. Trong ứng dụng, chọn micro “CABLE Output”.' : 'Micro ảo: ' + m.mic, 5000);
+  // Camera/micro: máy tính bản mới báo qua "media" (hiện trong menu Âm thanh & camera); bản cũ chỉ có thông báo này.
+  if (!hostHasMediaMenu()) {
+    if (m.camera) toast(m.camera === 'ok' ? '📷 Camera đang được dùng làm camera ảo “DirectShow Softcam” trên máy tính' : 'Camera ảo: ' + m.camera, 4500);
+    if (m.mic) toast(m.mic.startsWith('ok:') ? '🎤 Micro đang phát vào máy tính. Trong ứng dụng, chọn micro “CABLE Output”.' : 'Micro ảo: ' + m.mic, 5000);
+  }
   if (m.gamepad && m.gamepad !== 'ok') toast('Tay cầm: ' + m.gamepad, 5000);
   if (m.touch) { // máy tính không nhận chạm trực tiếp → quay về điều khiển bằng chuột giả lập
     if (input) { input.cancelDirectTouches(); input.hostTouchFailed = true; }
@@ -703,27 +791,20 @@ function onMediaInfo(m) {
   if (m.display?.startsWith('only:')) toast(`🔒 Đang dùng màn hình ảo ${m.display.slice(5)}. Màn hình thật của máy tính đã tắt và sẽ bật lại khi ngắt kết nối.`, 6000);
   else if (m.display) toast(m.display.startsWith('ok:') ? `➕ Đã thêm màn hình phụ ${m.display.slice(3)}. Kéo cửa sổ trên máy tính sang màn hình này để dùng.` : 'Không thêm được màn hình phụ, đang xem màn hình có sẵn. ' + m.display, 6000);
 }
-$('#tbCam').onclick = () => toggleMedia('cam');
-$('#tbMic').onclick = () => toggleMedia('mic');
-$('#tbCamFlip').onclick = async () => {
-  media.facing = media.facing === 'user' ? 'environment' : 'user';
-  try { await session?.setCamera(true, media.facing); } catch (e) { toast(e.message); }
-};
+$('#tbMedia').onclick = () => mediaSheet();
 $('#tbClip').onclick = () => clipSheet();
 $('#btnCancelConn').onclick = () => endSession();
 
 function qualitySheet() {
   toggleToolbar(false);
-  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor, smooth: settings.smooth, audioOut: settings.audioOut };
+  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor, smooth: settings.smooth };
   const apply = () => {
     const [maxW, maxH] = resolutionLimit(s.resolution);
     const smooth = smoothOn(s.smooth, +s.kbps);
     const buffer = s.smooth === 'on';
-    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, zeroDelay: !buffer, audioOut: s.audioOut }]);
+    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, zeroDelay: !buffer, audioOut: settings.audioOut }]);
     session?.applySmooth(buffer);
-    if (session?.settings.audio) $('#audio').muted = s.audioOut === 'host';
-    if (s.audioOut !== 'host' && !session?.settings.audio) toast('Kết nối lại để nghe âm thanh trên thiết bị này', 3500);
-    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth: s.smooth, audioOut: s.audioOut }); saveSettings();
+    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth: s.smooth }); saveSettings();
     input?.renderCursor();
     toast('Đang áp dụng…', 1500);
   };
@@ -736,7 +817,6 @@ function qualitySheet() {
     <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn</small></span><input type="checkbox" data-k="colorAccurate" ${s.colorAccurate ? 'checked' : ''}></label>
     <label class="switch"><span>Hiện con trỏ thật của máy tính trong hình<small>Nên bật khi dùng làm màn hình phụ</small></span><input type="checkbox" data-k="drawCursor" ${s.drawCursor ? 'checked' : ''}></label>
     <div class="field" style="margin-top:10px"><label>Chống xé/vỡ hình</label>${seg('smooth', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], s.smooth)}</div>
-    <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, s.audioOut)}</div>
     <div class="sheet-actions"><button class="btn ghost" data-close>Đóng</button><button class="btn" data-apply>Áp dụng</button></div>`,
   (sh, close) => {
     bindSegs(sh, (k, v) => { s[k] = v; });
@@ -818,7 +898,7 @@ $('#tbStats').classList.toggle('on', settings.showStats);
   if (location.protocol === 'https:' && !api.env.native) $('#envLabel').textContent += ' · HTTPS';
   if (q.get('https')) {
     history.replaceState(null, '', location.pathname);
-    toast('Đang ở bản HTTPS. Bấm “Kết nối”, sau đó bật camera hoặc micro trên thanh công cụ.', 6000);
+    toast('Đang ở bản HTTPS. Bấm “Kết nối”, sau đó mở “Âm thanh, camera” trên thanh công cụ.', 6000);
   }
   if (q.get('add')) {
     const [addr, port] = q.get('add').split(/:(?=\d+$)/);

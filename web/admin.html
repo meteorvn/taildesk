@@ -107,6 +107,7 @@
         <div class="list-row"><div><b>Màn hình</b><small id="monList">–</small></div></div>
         <div class="list-row"><div><b>Bút cảm ứng (Windows Ink)</b><small id="penInfo">–</small></div></div>
         <div class="list-row"><div><b>FFmpeg</b><small id="ffInfo">–</small></div></div>
+        <div class="list-row"><div><b>Thành phần mở rộng</b><small id="extraInfo">–</small></div></div>
       </section>
 
       <section class="card">
@@ -199,6 +200,9 @@ function render(s) {
   $('#encList').textContent = s.probing ? 'Đang dò…' : (s.encoders || []).map(e => e.name).join(', ') || 'Không có';
   $('#monList').innerHTML = (s.monitors || []).map(m => `${esc(m.name)}: ${m.w}×${m.h}${m.primary ? ' (chính)' : ''} – ${esc(m.gpu)}`).join('<br>') || '–';
   $('#penInfo').textContent = s.pen ? 'Hỗ trợ lực nhấn, độ nghiêng, đầu tẩy' : 'Không hỗ trợ (cần Windows 10 1809 trở lên) – bút sẽ hoạt động như chuột';
+  const ex = s.extras || {};
+  $('#extraInfo').innerHTML = [['camera', 'Camera ảo'], ['mic', 'Micro ảo (VB-CABLE)'], ['gamepad', 'Tay cầm ảo'], ['display', 'Màn hình ảo']]
+    .map(([k, n]) => `${ex[k] ? '✓' : '✗'} ${n}${ex[k] ? '' : ' – chưa cài'}`).join('<br>') + (Object.values(ex).every(Boolean) ? '' : '<br>Muốn thêm: chạy lại bộ cài TailDesk và chọn mục tương ứng.');
   $('#ffInfo').textContent = s.ffmpeg.path ? `${s.ffmpeg.version} – ${s.ffmpeg.path}` : 'Không tìm thấy! Hãy chạy lại bộ cài.';
   const logs = $('#logs'); const atBottom = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 10;
   logs.textContent = (s.logs || []).join('\n');

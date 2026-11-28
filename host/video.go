@@ -169,6 +169,10 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 			graph += fmt.Sprintf(",hwdownload,format=bgra,scale=w=%d:h=%d:flags=%s:out_color_matrix=bt709:out_range=tv,format=nv12", w, h, flags)
 		}
 	}
+	if testMode { // hình mẫu thay cho màn hình thật
+		args = []string{"-hide_banner", "-nostdin", "-loglevel", "warning"}
+		graph = fmt.Sprintf("testsrc2=size=%dx%d:rate=%d,realtime,format=nv12", w, h, s.FPS)
+	}
 	graph += "[v]"
 	args = append(args, "-filter_complex", graph, "-map", "[v]", "-c:v", a.Enc.Name)
 	if a.Safe {

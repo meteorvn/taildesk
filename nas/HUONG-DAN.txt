@@ -37,7 +37,8 @@ MÁY TÍNH HIỆN "KHÔNG TRỰC TUYẾN" TRÊN TRANG WEB?
 
 CAMERA, MICRO TRÊN BẢN WEB
 Trình duyệt chỉ cho trang web dùng camera, micro khi địa chỉ bắt đầu bằng https://. Trang trên NAS
-chạy http://, nên khi bấm nút camera hoặc micro, trang sẽ hiện hướng dẫn. Có 3 cách:
+chạy http://, nên khi chọn micro hoặc camera của thiết bị trong menu "Âm thanh, camera", trang sẽ
+hiện hướng dẫn. Có 3 cách:
 1. Mở bản HTTPS do chính máy tính phục vụ (TailDesk trên máy tính từ bản 1.2.4, cùng cổng 41990):
      https://<địa-chỉ-máy-tính>:41990
    Mở bằng địa chỉ IP thì trình duyệt cảnh báo lần đầu: chọn Nâng cao → Tiếp tục truy cập.

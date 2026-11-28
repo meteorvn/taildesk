@@ -21,7 +21,7 @@ jobs:
       - id: v
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "v=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-          else echo "v=1.2.4" >> $GITHUB_OUTPUT; fi
+          else echo "v=1.2.5" >> $GITHUB_OUTPUT; fi
 
   windows:
     needs: version
@@ -60,13 +60,19 @@ jobs:
       - name: Build softcam.dll (camera ảo)
         continue-on-error: true
         run: |
-          git clone --depth 1 https://github.com/tshino/softcam softcam
-          msbuild softcam\softcam.sln /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /v:minimal
+          git clone https://github.com/tshino/softcam softcam
+          git -C softcam checkout fa38d892bd931b761588f9b7641ba49f006953f0
+          # Chỉ build thư viện (không build các dự án kiểm thử đi kèm)
+          msbuild softcam\softcam.sln /t:softcam /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /v:minimal
           $dll = Get-ChildItem softcam -Recurse -Filter softcam.dll | Where-Object { $_.FullName -match "x64" -and $_.FullName -match "Release" } | Select-Object -First 1
           if (-not $dll) { $dll = Get-ChildItem softcam -Recurse -Filter softcam.dll | Select-Object -First 1 }
           Copy-Item $dll.FullName dist\host\softcam.dll
           $ex = (dumpbin /exports dist\host\softcam.dll | Select-String "scCreateCamera|scSendFrame|DllRegisterServer").Count
           Write-Host "::notice title=softcam::$($dll.FullName) – xuất $ex hàm"
+          # softcam.dll cần thư viện chạy của Visual C++. Kèm theo để máy chưa cài "VC++ Redistributable" vẫn nạp được.
+          $crt = @(Get-ChildItem "$env:VCToolsRedistDir\x64" -Recurse -Include vcruntime140.dll,vcruntime140_1.dll,msvcp140.dll -ErrorAction SilentlyContinue | Where-Object { $_.FullName -match "Microsoft\.VC\d+\.CRT" })
+          $crt | ForEach-Object { Copy-Item $_.FullName dist\host\ -Force }
+          Write-Host "::notice title=softcam::Kèm $($crt.Count) thư viện chạy VC++ ($(($crt | ForEach-Object Name) -join ', '))"
 
       - name: Cài Inno Setup + gói tiếng Việt
         run: |

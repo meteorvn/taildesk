@@ -17,6 +17,9 @@ var lanNets = []*net.IPNet{
 }
 
 func isLANIP(ip net.IP) bool {
+	if testMode {
+		return !ip.IsLoopback() && !isTailscaleIP(ip)
+	}
 	for _, n := range lanNets {
 		if n.Contains(ip) && !tsULA.Contains(ip) {
 			return true

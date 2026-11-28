@@ -61,6 +61,7 @@ type Session struct {
 	vsender     *webrtc.RTPSender
 	playoutID   atomic.Int32 // ID phần mở rộng RTP playout-delay đã thoả thuận (0 = không dùng)
 	cam         *platform.VirtualCamera
+	min         mediaIn // camera/micro của thiết bị (media_in.go)
 	pads        *platform.Gamepads
 	padErr      bool
 	mutedHost   bool // đã tắt tiếng loa host (âm thanh chỉ phát trên thiết bị)
@@ -315,6 +316,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	sess.applyAudioOut()
 	go sess.statsLoop()
 	go sess.watchdog()
+	go sess.mediaLoop()
 	return sess, pc.LocalDescription(), nil
 }
 
@@ -454,8 +456,13 @@ func (s *Session) send(kind string, v any) {
 	if dc == nil || dc.ReadyState() != webrtc.DataChannelStateOpen {
 		return
 	}
-	b, _ := json.Marshal([]any{kind, v})
-	dc.Send(b)
+	b, err := json.Marshal([]any{kind, v})
+	if err != nil {
+		return
+	}
+	// Gửi dạng VĂN BẢN. Trước bản 1.2.5 gửi dạng nhị phân nên trình duyệt không đọc được: thiết bị không
+	// nhận được danh sách màn hình, vị trí con trỏ, trạng thái… từ máy tính.
+	dc.SendText(string(b))
 }
 
 func (s *Session) sendMonitors() {
@@ -678,6 +685,18 @@ func (s *Session) handle(data []byte) {
 				pads.Remove(int(num(arg(1))))
 			}
 		}
+	case "aout": // ["aout", "client"|"host"|"both"] – đổi nơi phát tiếng, không đụng tới hình
+		if v, _ := arg(1).(string); v == "client" || v == "host" || v == "both" {
+			s.mu.Lock()
+			s.settings.AudioOut = v
+			s.mu.Unlock()
+			go s.applyAudioOut()
+		}
+	case "media": // ["media", {cam, mic, micDefault}] – thiết bị bật/tắt camera, micro của nó
+		if m, ok := arg(1).(map[string]any); ok {
+			b := func(k string) bool { v, _ := m[k].(bool); return v }
+			go s.setMedia(b("cam"), b("mic"), b("micDefault"))
+		}
 	case "bye": // thiết bị chủ động ngắt → dọn dẹp ngay, không chờ hết thời gian chờ mạng
 		go s.Close("Thiết bị đã ngắt kết nối")
 	case "hi": // client hỏi lại thông tin phiên (màn hình, codec, encoder)
@@ -729,6 +748,7 @@ func (s *Session) close(reason string) {
 	if cam != nil {
 		cam.Close()
 	}
+	s.app.restoreMic(s) // trả lại micro mặc định nếu phiên này đang mượn
 	if muted {
 		platform.SetSpeakerMute(prev) // trả lại trạng thái loa như trước khi kết nối
 	}

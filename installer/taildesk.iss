@@ -5,7 +5,7 @@
 ; =====================================================================
 
 #define AppName      "TailDesk"
-#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.2.4" : GetEnv("TAILDESK_VERSION")
+#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.2.5" : GetEnv("TAILDESK_VERSION")
 #define AppPublisher "TailDesk"
 #define AppExe       "taildesk.exe"
 #define TaskName     "TailDesk Host"
@@ -99,6 +99,10 @@ Source: "..\dist\host\taildesk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\host\assets\taildesk.ico"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\dist\host\ViGEmClient.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\dist\host\softcam.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+; Thư viện chạy Visual C++ mà softcam.dll cần (để máy chưa cài VC++ Redistributable vẫn dùng được camera ảo)
+Source: "..\dist\host\vcruntime140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\host\vcruntime140_1.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\host\msvcp140.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 #ifdef OFFLINE
