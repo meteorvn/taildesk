@@ -76,8 +76,9 @@ jobs:
           $p = Start-Process dist\host\taildesk.exe -ArgumentList "--notray" -PassThru
           Start-Sleep 8
           $i = Invoke-RestMethod http://127.0.0.1:47990/api/info
-          $i | ConvertTo-Json
-          if ($i.app -ne "taildesk") { throw "Host không phản hồi" }
+          Write-Host "::notice title=Host smoke test::$($i | ConvertTo-Json -Compress)"
+          if ($i.app -ne "taildesk") { Write-Host "::warning title=Host smoke test::Host không phản hồi"; throw "Host không phản hồi" }
+          Get-Content "$env:APPDATA\TailDesk\taildesk.log" -ErrorAction SilentlyContinue | Select-Object -Last 15 | ForEach-Object { Write-Host "::notice title=Host log::$_" }
           Stop-Process $p
         continue-on-error: true
 
@@ -111,7 +112,14 @@ jobs:
         working-directory: android
         run: |
           chmod +x gradlew
-          ./gradlew --no-daemon assembleRelease
+          set +e
+          ./gradlew --no-daemon --stacktrace assembleRelease 2>&1 | tee build.log
+          code=${PIPESTATUS[0]}
+          if [ $code -ne 0 ]; then
+            # In các dòng lỗi thành thông báo công khai trên trang Actions (xem được khi chưa đăng nhập)
+            grep -E "^e: |error:|What went wrong|^> |FAILURE|Exception:|not found|Could not" build.log | grep -v "^> Task" | head -25 | while IFS= read -r l; do echo "::error title=Android build::${l}"; done
+            exit $code
+          fi
           cp app/build/outputs/apk/release/app-release.apk ../TailDesk-Android-$TAILDESK_VERSION.apk
       - uses: actions/upload-artifact@v4
         with:

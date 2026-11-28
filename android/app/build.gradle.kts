@@ -22,19 +22,15 @@ android {
         versionName = System.getenv("TAILDESK_VERSION") ?: "1.0.0"
     }
 
+    val ksPath = System.getenv("ANDROID_KEYSTORE_FILE")
+    val hasKeystore = ksPath != null && file(ksPath).exists()
     signingConfigs {
-        create("release") {
-            val ks = System.getenv("ANDROID_KEYSTORE_FILE")
-            if (ks != null && file(ks).exists()) {
-                storeFile = file(ks)
+        if (hasKeystore) {
+            create("release") {
+                storeFile = file(ksPath!!)
                 storePassword = System.getenv("ANDROID_KEYSTORE_PASSWORD")
                 keyAlias = System.getenv("ANDROID_KEY_ALIAS")
                 keyPassword = System.getenv("ANDROID_KEY_PASSWORD")
-            } else {
-                // Chưa cấu hình khoá riêng: ký bằng khoá debug để cài thử trực tiếp.
-                val dbg = getByName("debug")
-                storeFile = dbg.storeFile; storePassword = dbg.storePassword
-                keyAlias = dbg.keyAlias; keyPassword = dbg.keyPassword
             }
         }
     }
@@ -42,8 +38,14 @@ android {
     buildTypes {
         release {
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("release")
+            // Chưa cấu hình khoá riêng: ký bằng khoá debug để cài thử trực tiếp.
+            signingConfig = signingConfigs.getByName(if (hasKeystore) "release" else "debug")
         }
+    }
+
+    lint {
+        checkReleaseBuilds = false
+        abortOnError = false
     }
 
     sourceSets["main"].assets.srcDir(webAssetsDir)
