@@ -126,6 +126,12 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 	case a.ZeroCopy:
 		// NVENC/AMF nhận thẳng khung BGRA trên GPU và tự chuyển màu theo BT.709 (VUI).
 	default:
+		if a.Enc.Vendor != mon.Vendor && a.Enc.Vendor != "cpu" {
+			// Chụp ở GPU này, mã hoá ở GPU khác (vd màn hình nối card NVIDIA, mã hoá bằng AMD/Intel).
+			// Thêm một thiết bị d3d11 thứ hai để FFmpeg KHÔNG tự gắn encoder vào GPU chụp hình;
+			// encoder sẽ tự chọn đúng GPU của nó (giống lúc dò encoder).
+			args = append(args, "-init_hw_device", fmt.Sprintf("d3d11va=d3d_b:%d", mon.Adapter))
+		}
 		if a.Enc.Vendor == "intel" {
 			args = append(args, "-init_hw_device", "qsv=qs")
 		}

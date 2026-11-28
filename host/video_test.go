@@ -23,6 +23,12 @@ func TestArgs(t *testing.T) {
 	imon := mon
 	imon.Vendor = "intel"
 	t.Log(strings.Join(buildVideoArgs(videoAttempt{encs[1], true, false}, imon, s2, 5000), " "))
+	amf := Encoder{"hevc_amf", "h265", "amd"}
+	cross := strings.Join(buildVideoArgs(videoAttempt{amf, false, false}, mon, s, 5000), " ")
+	t.Log("NVIDIA màn hình + AMD mã hoá:", cross)
+	if !strings.Contains(cross, "d3d11va=d3d_b:1") {
+		t.Fatal("thiếu thiết bị d3d11 thứ hai")
+	}
 	s3 := StreamSettings{Codec: "av1", FPS: 120, Kbps: 50000, Mode: "graphics"}
 	t.Log(strings.Join(buildVideoArgs(videoPlan(encs, s3, mon)[0], mon, s3, 5000), " "))
 	if c := chooseCodec([]string{"av1", "h265", "h264"}, encs); c != "av1" {

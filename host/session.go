@@ -293,9 +293,10 @@ func (s *Session) startVideo() error {
 		return nil
 	}
 	if lastErr == nil {
-		lastErr = errors.New("không có encoder phù hợp")
+		return errors.New("không có bộ mã hoá video phù hợp cho màn hình này")
 	}
-	return lastErr
+	// Chi tiết lỗi đã ghi vào nhật ký; client chỉ nhận thông báo ngắn gọn.
+	return fmt.Errorf("không khởi động được bộ mã hoá video %s. Mở TailDesk trên máy tính, xem mục Nhật ký hoạt động để biết chi tiết", strings.ToUpper(set.Codec))
 }
 
 // readRTCP đọc phản hồi từ trình duyệt. Khi trình duyệt xin khung hình chính (PLI/FIR) do mất gói
