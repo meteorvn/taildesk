@@ -2,6 +2,7 @@
 import * as api from './api.js';
 import { Session, decodableCodecs } from './session.js';
 import { InputController, KeyboardController } from './input.js';
+import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
 const VERSION = '1.0.0';
@@ -14,10 +15,13 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: isTouch, drawCursor: false,
+  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', gamepad: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
+// Chống xé hình: "auto" bật khi bitrate thấp (≤ 10 Mbps)
+const smoothOn = (mode = settings.smooth, kbps = settings.kbps) => mode === 'on' || (mode === 'auto' && kbps <= 10000);
+const AUDIO_OUT = [['client', '📱 Thiết bị này'], ['host', '🖥️ Máy tính'], ['both', 'Cả hai']];
 
 function resolutionLimit(r) {
   const dpr = window.devicePixelRatio || 1;
@@ -220,10 +224,14 @@ async function settingsSheet() {
     <div class="field"><label>Bút stylus</label>${seg('penMode', [['ink', 'Bút (lực nhấn, nghiêng)'], ['mouse', 'Như chuột']], settings.penMode)}
       <div class="hint">“Bút” dùng Windows Ink: có lực nhấn cho Photoshop, Krita, Clip Studio, OneNote…</div></div>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
-    <label class="switch"><span>Âm thanh từ máy tính</span><input type="checkbox" name="audio" ${settings.audio ? 'checked' : ''}></label>
+    <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}
+      <div class="hint">“Thiết bị này”: tắt tiếng loa máy tính trong lúc điều khiển. “Máy tính”: không truyền âm thanh.</div></div>
+    <div class="field"><label>Chống xé/vỡ hình khi mạng yếu</label>${seg('smooth', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], settings.smooth)}
+      <div class="hint">Bật: hình đều và ít vỡ hơn, trễ thêm khoảng 80 ms. Tự động: bật khi bitrate ≤ 10 Mbps.</div></div>
+    <label class="switch"><span>Dùng tay cầm chơi game<small>Tay cầm nối với thiết bị này sẽ thành tay cầm Xbox trên máy tính</small></span><input type="checkbox" name="gamepad" ${settings.gamepad ? 'checked' : ''}></label>
     <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
     <label class="switch"><span>Tự hiện bàn phím khi chạm vào ô nhập chữ</span><input type="checkbox" name="autoKeyboard" ${settings.autoKeyboard ? 'checked' : ''}></label>
-    <label class="switch"><span>Vẽ con trỏ chuột vào hình<small>Dùng nếu con trỏ không hiện hoặc lệch vị trí</small></span><input type="checkbox" name="drawCursor" ${settings.drawCursor ? 'checked' : ''}></label>
+    <label class="switch"><span>Hiện con trỏ thật của máy tính trong hình<small>Nên bật khi dùng làm màn hình phụ. Tắt để con trỏ phản hồi nhanh hơn khi dùng chuột.</small></span><input type="checkbox" name="drawCursor" ${settings.drawCursor ? 'checked' : ''}></label>
     <label class="switch"><span>Tự toàn màn hình khi kết nối</span><input type="checkbox" name="autoFullscreen" ${settings.autoFullscreen ? 'checked' : ''}></label>
     <label class="switch"><span>Hiện thông số kết nối</span><input type="checkbox" name="showStats" ${settings.showStats ? 'checked' : ''}></label>
     <div class="field" style="margin-top:12px"><label>Tên thiết bị này</label><input type="text" name="devname" value="${esc(api.deviceName())}"></div>
@@ -268,7 +276,8 @@ function helpSheet() {
 }
 
 // ================= PHIÊN ĐIỀU KHIỂN =================
-let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null;
+let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null, pads = null;
+const media = { cam: false, mic: false, facing: 'user' };
 
 function setConn(title, detail = '', show = true) {
   $('#connecting').classList.toggle('hidden', !show);
@@ -306,8 +315,9 @@ async function connect(h) {
 
   const [maxW, maxH] = resolutionLimit(settings.resolution);
   const video = $('#video');
-  video.muted = !settings.audio;
-  session = new Session(h, { ...settings, maxW, maxH });
+  const audio = settings.audioOut !== 'host';
+  video.muted = !audio;
+  session = new Session(h, { ...settings, audio, smooth: smoothOn(), maxW, maxH });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
   input = new InputController({
@@ -337,7 +347,13 @@ async function connect(h) {
     input.setMode(settings.touchMode);
     if (isTouch) toast('Chạm nút tròn ☰ ở cạnh màn hình để mở menu (giữ và kéo để đổi chỗ)', 3500);
     requestWakeLock();
+    if (settings.gamepad && GamepadBridge.supported()) {
+      pads = new GamepadBridge(a => session?.send(a), (g, on) => toast(on ? `🎮 Đã nhận tay cầm: ${g.id.replace(/\(.*\)/, '').trim() || 'Tay cầm'} → Xbox 360 trên máy tính` : '🎮 Tay cầm đã ngắt', 3000));
+      pads.start();
+    }
   });
+  session.addEventListener('rumble', e => pads?.rumble(e.detail));
+  session.addEventListener('mediainfo', e => onMediaInfo(e.detail));
   session.addEventListener('hello', e => onHello(e.detail));
   session.addEventListener('cur', e => input.onCursor(e.detail));
   let prevCaret = false;
@@ -429,6 +445,8 @@ function doEndSession(reason) {
   if (session && !session.closed) session.close(reason);
   session = null;
   input?.detach(); keyboard?.detach(); keyboard?.hideSoft();
+  pads?.stop(); pads = null;
+  media.cam = media.mic = false; updateMediaButtons();
   input = null; keyboard = null; hello = null;
   const v = $('#video'); v.srcObject = null;
   $('#toolbar').classList.add('hidden');
@@ -520,16 +538,54 @@ $('#tbMode').onclick = () => {
   $('#tbMode span').textContent = settings.touchMode === 'touchpad' ? 'Touchpad' : 'Cảm ứng';
 };
 $('#tbQuality').onclick = () => qualitySheet();
+
+// ---------- Camera / micro của thiết bị → camera ảo / micro ảo trên máy tính ----------
+function updateMediaButtons() {
+  $('#tbCam').classList.toggle('on', media.cam);
+  $('#tbMic').classList.toggle('on', media.mic);
+  $('#tbCamFlip').classList.toggle('hidden', !media.cam);
+}
+async function toggleMedia(kind) {
+  if (!session) return;
+  const caps = hello?.caps || {};
+  const want = !media[kind];
+  if (want && kind === 'cam' && caps.virtualCam === false) toast('Máy tính chưa cài camera ảo. Chạy lại bộ cài TailDesk và chọn mục “Camera ảo”.', 5000);
+  if (want && kind === 'mic' && caps.virtualMic === false) toast('Máy tính chưa cài micro ảo (VB-CABLE). Chạy lại bộ cài TailDesk và chọn mục “Micro ảo”.', 5000);
+  try {
+    if (kind === 'cam') await session.setCamera(want, media.facing); else await session.setMic(want);
+    media[kind] = want;
+    if (!want) toast(kind === 'cam' ? 'Đã tắt camera' : 'Đã tắt micro', 1500);
+  } catch (e) {
+    const msg = e.name === 'NotAllowedError' ? 'Bạn chưa cho phép dùng ' + (kind === 'cam' ? 'camera' : 'micro') : e.name === 'NotFoundError' ? 'Thiết bị này không có ' + (kind === 'cam' ? 'camera' : 'micro') : e.message;
+    toast(msg, 4500);
+  }
+  updateMediaButtons();
+}
+function onMediaInfo(m) {
+  if (m.camera) toast(m.camera === 'ok' ? '📷 Camera đang được dùng làm camera ảo “DirectShow Softcam” trên máy tính' : 'Camera ảo: ' + m.camera, 4500);
+  if (m.mic) toast(m.mic.startsWith('ok:') ? '🎤 Micro đang phát vào máy tính. Trong ứng dụng, chọn micro “CABLE Output”.' : 'Micro ảo: ' + m.mic, 5000);
+  if (m.gamepad && m.gamepad !== 'ok') toast('Tay cầm: ' + m.gamepad, 5000);
+}
+$('#tbCam').onclick = () => toggleMedia('cam');
+$('#tbMic').onclick = () => toggleMedia('mic');
+$('#tbCamFlip').onclick = async () => {
+  media.facing = media.facing === 'user' ? 'environment' : 'user';
+  try { await session?.setCamera(true, media.facing); } catch (e) { toast(e.message); }
+};
 $('#tbClip').onclick = () => clipSheet();
 $('#btnCancelConn').onclick = () => endSession();
 
 function qualitySheet() {
   toggleToolbar(false);
-  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor };
+  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor, smooth: settings.smooth, audioOut: settings.audioOut };
   const apply = () => {
     const [maxW, maxH] = resolutionLimit(s.resolution);
-    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor }]);
-    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor }); saveSettings();
+    const smooth = smoothOn(s.smooth, +s.kbps);
+    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, audioOut: s.audioOut }]);
+    session?.applySmooth(smooth);
+    if (session?.settings.audio) $('#video').muted = s.audioOut === 'host';
+    if (s.audioOut !== 'host' && !session?.settings.audio) toast('Kết nối lại để nghe âm thanh trên thiết bị này', 3500);
+    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth: s.smooth, audioOut: s.audioOut }); saveSettings();
     input?.renderCursor();
     toast('Đang áp dụng…', 1500);
   };
@@ -540,7 +596,9 @@ function qualitySheet() {
     <div class="field"><label>Độ phân giải</label>${seg('resolution', [['native', 'Gốc'], ['fit', 'Vừa máy này'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p']], s.resolution)}</div>
     <div class="field"><label>Bitrate</label><div class="range-row"><input type="range" min="2000" max="150000" step="1000" value="${s.kbps}"><output>${fmtMbps(s.kbps)}</output></div></div>
     <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn</small></span><input type="checkbox" data-k="colorAccurate" ${s.colorAccurate ? 'checked' : ''}></label>
-    <label class="switch"><span>Vẽ con trỏ chuột vào hình<small>Dùng nếu con trỏ không hiện hoặc lệch</small></span><input type="checkbox" data-k="drawCursor" ${s.drawCursor ? 'checked' : ''}></label>
+    <label class="switch"><span>Hiện con trỏ thật của máy tính trong hình<small>Nên bật khi dùng làm màn hình phụ</small></span><input type="checkbox" data-k="drawCursor" ${s.drawCursor ? 'checked' : ''}></label>
+    <div class="field" style="margin-top:10px"><label>Chống xé/vỡ hình</label>${seg('smooth', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], s.smooth)}</div>
+    <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, s.audioOut)}</div>
     <div class="sheet-actions"><button class="btn ghost" data-close>Đóng</button><button class="btn" data-apply>Áp dụng</button></div>`,
   (sh, close) => {
     bindSegs(sh, (k, v) => { s[k] = v; });

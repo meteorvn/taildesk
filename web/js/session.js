@@ -43,15 +43,20 @@ export class Session extends EventTarget {
     if (this.settings.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
     // Kênh điều khiển: có thứ tự, đáng tin cậy (phím/nút không bao giờ bị mất).
     const dc = this.dc = pc.createDataChannel('input', { ordered: true });
-    dc.onmessage = e => { try { const [k, v] = JSON.parse(e.data); this.emit(k, v); } catch {} };
+    dc.onmessage = e => {
+      let k, v;
+      try { [k, v] = JSON.parse(e.data); } catch { return; }
+      if (k === 'answer' && this._answerWait) { this._answerWait(v); this._answerWait = null; return; }
+      this.emit(k, v);
+    };
     dc.onopen = () => this.emit('open');
 
     const stream = new MediaStream();
     pc.ontrack = e => {
       stream.addTrack(e.track);
       // Bỏ bộ đệm chống giật: hiển thị khung hình ngay khi giải mã xong.
-      try { e.receiver.jitterBufferTarget = 0; } catch {}
-      try { e.receiver.playoutDelayHint = 0; } catch {}
+      this.receivers = [...(this.receivers || []), e.receiver];
+      this.applySmooth(this.settings.smooth);
       videoEl.srcObject = stream;
       videoEl.play().catch(() => {
         // Trình duyệt chặn tự phát có tiếng: phát không tiếng trước, chạm vào màn hình để bật tiếng.
@@ -88,13 +93,77 @@ export class Session extends EventTarget {
       method: 'POST', timeout: 25000,
       body: { offer: pc.localDescription, settings: {
         codecs: list, fps: s.fps, kbps: s.kbps, monitor: s.monitor ?? -1, mode: s.mode,
-        maxW: s.maxW || 0, maxH: s.maxH || 0, audio: !!s.audio, colorAccurate: !!s.colorAccurate, drawCursor: !!s.drawCursor } },
+        maxW: s.maxW || 0, maxH: s.maxH || 0, audio: !!s.audio, audioOut: s.audioOut, colorAccurate: !!s.colorAccurate, drawCursor: !!s.drawCursor, smooth: !!s.smooth } },
     });
     this.codec = res.codec;
     const ans = { type: res.answer.type, sdp: stereo(res.answer.sdp) };
     await pc.setRemoteDescription(ans);
     this._statsTimer = setInterval(() => this.pollStats(), 1000);
     return res;
+  }
+
+  // Chống xé hình: giữ ~80 ms bộ đệm để khung hình hiển thị đều; tắt = hiển thị ngay (trễ thấp nhất).
+  applySmooth(on) {
+    this.settings.smooth = on;
+    for (const r of this.receivers || []) {
+      try { r.jitterBufferTarget = on ? 80 : 0; } catch {}
+      try { r.playoutDelayHint = on ? 0.08 : 0; } catch {}
+    }
+  }
+
+  // ---------- Camera / micro của thiết bị này → camera ảo / micro ảo trên máy tính ----------
+  async renegotiate() {
+    const offer = await this.pc.createOffer();
+    offer.sdp = stereo(offer.sdp);
+    await this.pc.setLocalDescription(offer);
+    await waitIce(this.pc, 800);
+    const sdp = await new Promise((res, rej) => {
+      this._answerWait = res;
+      setTimeout(() => { if (this._answerWait === res) { this._answerWait = null; rej(new Error('Máy tính không phản hồi')); } }, 8000);
+      this.send(['offer', this.pc.localDescription.sdp]);
+    });
+    await this.pc.setRemoteDescription({ type: 'answer', sdp: stereo(sdp) });
+  }
+
+  async setCamera(on, facing = 'user') {
+    if (!on) { this.camTrack?.stop(); this.camTrack = null; await this.camSender?.replaceTrack(null); return; }
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Trình duyệt chỉ cho dùng camera khi trang chạy HTTPS hoặc trong ứng dụng TailDesk.');
+    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    const track = st.getVideoTracks()[0];
+    track.contentHint = 'motion';
+    if (this.camSender) await this.camSender.replaceTrack(track);
+    else {
+      const tr = this.pc.addTransceiver(track, { direction: 'sendonly' });
+      try {
+        const caps = RTCRtpSender.getCapabilities('video').codecs;
+        tr.setCodecPreferences([...caps.filter(c => /vp8/i.test(c.mimeType)), ...caps.filter(c => /rtx/i.test(c.mimeType))]);
+      } catch {}
+      this.camSender = tr.sender;
+      await this.renegotiate();
+    }
+    this.camTrack?.stop();
+    this.camTrack = track;
+    try {
+      const p = this.camSender.getParameters();
+      if (!p.encodings?.length) p.encodings = [{}];
+      p.encodings[0].maxBitrate = 2_500_000;
+      await this.camSender.setParameters(p);
+    } catch {}
+  }
+
+  async setMic(on) {
+    if (!on) { this.micTrack?.stop(); this.micTrack = null; await this.micSender?.replaceTrack(null); return; }
+    if (!navigator.mediaDevices?.getUserMedia) throw new Error('Trình duyệt chỉ cho dùng micro khi trang chạy HTTPS hoặc trong ứng dụng TailDesk.');
+    const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
+    const track = st.getAudioTracks()[0];
+    if (this.micSender) await this.micSender.replaceTrack(track);
+    else {
+      const tr = this.pc.addTransceiver(track, { direction: 'sendonly' });
+      this.micSender = tr.sender;
+      await this.renegotiate();
+    }
+    this.micTrack?.stop();
+    this.micTrack = track;
   }
 
   send(arr) {
@@ -147,6 +216,7 @@ export class Session extends EventTarget {
     if (this.closed) return;
     this.closed = true;
     clearInterval(this._statsTimer);
+    this.camTrack?.stop(); this.micTrack?.stop();
     try { this.send(['release']); } catch {}
     try { this.dc?.close(); } catch {}
     try { this.pc?.close(); } catch {}

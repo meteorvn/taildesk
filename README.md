@@ -34,6 +34,11 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
   - *Chế độ game* khoá chuột và gửi chuyển động tương đối, phù hợp game bắn súng.
 - **Bàn phím**: dùng scan code nên phím chạy được trong game. Gõ tiếng Việt từ bàn phím ảo (Telex/VNI) được. Có thanh phím Esc/Tab/Ctrl/Alt/Win/F1–F12/Alt+Tab/Task Manager.
 - **Clipboard** văn bản chép qua lại hai chiều.
+- **Dùng làm màn hình phụ**: hiện con trỏ thật của máy tính ngay trong hình; chuột máy tính chỉ bị điều khiển khi thiết bị thật sự gửi thao tác.
+- **Chống xé/vỡ hình khi mạng yếu**: bộ đệm mã hoá lớn hơn và bộ đệm hiển thị khoảng 80 ms. Tự bật khi bitrate ≤ 10 Mbps.
+- **Tay cầm chơi game**: tay cầm nối với điện thoại/máy tính bảng thành tay cầm Xbox 360 trên máy tính (driver ViGEmBus), có rung.
+- **Âm thanh phát ở**: thiết bị, máy tính hoặc cả hai.
+- **Camera và micro của thiết bị thành camera/micro ảo trên máy tính**: camera hiện tên "DirectShow Softcam" (Zoom, Meet, Discord, OBS). Micro phát vào VB-CABLE, trong ứng dụng chọn micro "CABLE Output".
 - **Bảo mật**:
   - Host chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10). Tường lửa Windows cũng chỉ mở cho các dải này.
   - Thiết bị **đăng nhập cùng tài khoản Tailscale** với host được vào thẳng (host kiểm tra bằng `tailscale whois`). Thiết bị khác phải nhập **mã ghép nối 6 số**. Mã dùng một lần, tự đổi sau 10 phút, khoá tạm sau 5 lần nhập sai.
@@ -124,7 +129,9 @@ scripts/         Script đóng gói
 
 ## Giới hạn hiện tại
 - Màn hình bảo mật của Windows (hộp UAC, màn hình khoá, Ctrl+Alt+Del) hiện màu đen vì TailDesk chạy trong phiên người dùng. Hãy dùng nút "Task Mgr" thay cho Ctrl+Alt+Del.
-- Chưa hỗ trợ tay cầm chơi game (gamepad), truyền file và micro từ client sang host.
+- Chưa hỗ trợ truyền file.
+- Camera ảo dùng chuẩn DirectShow: Zoom, Chrome/Edge (Meet), Discord và OBS đều thấy. Riêng ứng dụng Camera và Teams bản mới của Windows 11 có thể không thấy.
+- Chế độ "âm thanh chỉ phát trên thiết bị" tắt tiếng loa máy tính. Trên một số máy, khi loa bị tắt tiếng, Windows cũng không cho thu âm thanh để truyền đi. Nếu gặp trường hợp này, hãy chọn "Cả hai".
 - Trình duyệt chưa giải mã được video 4:4:4 qua WebRTC, nên hình luôn ở dạng 4:2:0. Để chữ nhỏ sắc nét, hãy dùng chế độ Đồ hoạ với bitrate cao.
 - Bản offline có kèm FFmpeg bản GPL. Nếu phân phối ra ngoài, cần tuân thủ giấy phép GPL của FFmpeg.
 

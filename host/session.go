@@ -48,6 +48,11 @@ type Session struct {
 	bytes      atomic.Int64
 	lastIDR    time.Time
 	sentShapes map[uintptr]bool
+	cam        *platform.VirtualCamera
+	pads       *platform.Gamepads
+	padErr     bool
+	mutedHost  bool // đã tắt tiếng loa host (âm thanh chỉ phát trên thiết bị)
+	prevMute   bool
 	stats      SessionStats
 }
 
@@ -102,6 +107,13 @@ func (a *App) newAPI(codec string) (*webrtc.API, error) {
 		if err := reg("video/AV1", ""); err != nil {
 			return nil, err
 		}
+	}
+	// VP8 để nhận camera từ thiết bị client (trình duyệt nào cũng mã hoá được VP8).
+	if codec != "vp8" {
+		m.RegisterCodec(webrtc.RTPCodecParameters{
+			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000, RTCPFeedback: fb},
+			PayloadType:        120,
+		}, webrtc.RTPCodecTypeVideo)
 	}
 	if err := m.RegisterCodec(webrtc.RTPCodecParameters{
 		RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeOpus, ClockRate: 48000, Channels: 2, SDPFmtpLine: "minptime=10;useinbandfec=1;stereo=1;sprop-stereo=1"},
@@ -217,6 +229,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		dc.OnOpen(func() { sess.onOpen() })
 		dc.OnMessage(func(m webrtc.DataChannelMessage) { sess.handle(m.Data) })
 	})
+	pc.OnTrack(func(t *webrtc.TrackRemote, r *webrtc.RTPReceiver) { go sess.onRemoteTrack(t, r) })
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		a.logf("Phiên %s (%s): %s", sess.ID, caller.Name, st.String())
 		switch st {
@@ -263,6 +276,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 			go runAudio(ctx, sess.apipe, a.logf)
 		}
 	}
+	sess.applyAudioOut()
 	go sess.statsLoop()
 	go sess.watchdog()
 	return sess, pc.LocalDescription(), nil
@@ -398,6 +412,7 @@ func (s *Session) sendMonitors() {
 		"monitors": s.monitors, "current": s.settings.Monitor, "codec": s.settings.Codec,
 		"encoder": s.encoder, "width": w, "height": h, "fps": s.settings.FPS, "kbps": s.settings.Kbps,
 		"mode": s.settings.Mode, "pen": platform.PenSupported(), "host": s.app.cfg.Get().Name,
+		"caps": mediaCaps(), "audioOut": s.settings.AudioOut,
 	}
 	s.mu.Unlock()
 	s.send("hello", info)
@@ -551,10 +566,15 @@ func (s *Session) handle(data []byte) {
 		}
 		s.settings.ColorAccurate = q.ColorAccurate
 		s.settings.DrawCursor = q.DrawCursor
+		s.settings.Smooth = q.Smooth
+		if q.AudioOut != "" {
+			s.settings.AudioOut = q.AudioOut
+		}
 		s.settings.MaxW, s.settings.MaxH = q.MaxW, q.MaxH
 		s.settings.normalize(s.app.cfg.Get())
 		s.mu.Unlock()
 		go func() {
+			s.applyAudioOut()
 			if err := s.startVideo(); err == nil {
 				s.sendMonitors()
 			}
@@ -564,6 +584,23 @@ func (s *Session) handle(data []byte) {
 		platform.SetClipboard(txt)
 	case "clipget": // client lấy clipboard của host
 		s.send("clip", platform.GetClipboard())
+	case "offer": // client bật camera/micro → thương lượng lại
+		sdp, _ := arg(1).(string)
+		go s.renegotiate(sdp)
+	case "gp": // tay cầm: ["gp", số, nút, LT, RT, LX, LY, RX, RY]
+		s.gamepad(int(num(arg(1))), platform.XUSBReport{
+			Buttons: uint16(num(arg(2))), LeftTrigger: uint8(num(arg(3))), RightTrigger: uint8(num(arg(4))),
+			LX: int16(num(arg(5))), LY: int16(num(arg(6))), RX: int16(num(arg(7))), RY: int16(num(arg(8))),
+		})
+	case "gpc": // tay cầm rút ra
+		if !boolv(arg(2)) {
+			s.mu.Lock()
+			pads := s.pads
+			s.mu.Unlock()
+			if pads != nil {
+				pads.Remove(int(num(arg(1))))
+			}
+		}
 	case "ping":
 		s.send("pong", arg(1))
 	}
@@ -580,10 +617,7 @@ func (s *Session) switchMonitor(i int) {
 	s.mon = ms[i]
 	m := s.mon
 	s.mu.Unlock()
-	// Đưa chuột sang màn hình mới nếu nó đang ở màn hình khác.
-	if c := platform.GetCursor(); c.X < m.X || c.Y < m.Y || c.X >= m.X+m.W || c.Y >= m.Y+m.H {
-		s.inj.MoveAbs(m.X+m.W/2, m.Y+m.H/2)
-	}
+	// Không tự di chuột của máy host: chỉ di khi thiết bị điều khiển gửi thao tác chuột.
 	if err := s.startVideo(); err != nil {
 		s.app.logf("Không chuyển được sang %s: %v", m.Name, err)
 	}
@@ -601,6 +635,19 @@ func (s *Session) Close(reason string) {
 	s.send("bye", reason)
 	s.cancel()
 	s.inj.ReleaseAll()
+	s.mu.Lock()
+	pads, cam, muted, prev := s.pads, s.cam, s.mutedHost, s.prevMute
+	s.pads, s.cam, s.mutedHost = nil, nil, false
+	s.mu.Unlock()
+	if pads != nil {
+		pads.Close()
+	}
+	if cam != nil {
+		cam.Close()
+	}
+	if muted {
+		platform.SetSpeakerMute(prev) // trả lại trạng thái loa như trước khi kết nối
+	}
 	if s.vpipe != nil {
 		s.vpipe.Close()
 	}
@@ -612,4 +659,55 @@ func (s *Session) Close(reason string) {
 		s.pc.Close()
 	}()
 	s.app.removeSession(s, reason)
+}
+
+// applyAudioOut: "client" = chỉ phát trên thiết bị → tắt tiếng loa máy host trong lúc điều khiển.
+func (s *Session) applyAudioOut() {
+	s.mu.Lock()
+	want := s.settings.Audio && s.settings.AudioOut == "client"
+	muted, prev := s.mutedHost, s.prevMute
+	s.mu.Unlock()
+	switch {
+	case want && !muted:
+		p, err := platform.SetSpeakerMute(true)
+		if err != nil {
+			s.app.logf("Không tắt được tiếng loa máy host: %v", err)
+			return
+		}
+		s.mu.Lock()
+		s.mutedHost, s.prevMute = true, p
+		s.mu.Unlock()
+	case !want && muted:
+		platform.SetSpeakerMute(prev)
+		s.mu.Lock()
+		s.mutedHost = false
+		s.mu.Unlock()
+	}
+}
+
+// gamepad cập nhật tay cầm ảo; tự kết nối driver ở lần dùng đầu.
+func (s *Session) gamepad(idx int, r platform.XUSBReport) {
+	s.mu.Lock()
+	if s.pads == nil {
+		if s.padErr {
+			s.mu.Unlock()
+			return
+		}
+		p, err := platform.NewGamepads()
+		if err != nil {
+			s.padErr = true
+			s.mu.Unlock()
+			s.mediaInfo("gamepad", err.Error())
+			return
+		}
+		s.pads = p
+		s.mu.Unlock()
+		s.mediaInfo("gamepad", "ok")
+		s.mu.Lock()
+	}
+	pads := s.pads
+	s.mu.Unlock()
+	if err := pads.Update(idx, r, func(large, small uint8) { s.send("rumble", []int{idx, int(large), int(small)}) }); err != nil {
+		s.app.logf("Tay cầm %d: %v", idx+1, err)
+	}
 }

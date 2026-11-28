@@ -14,6 +14,11 @@ import android.view.WindowManager
 import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
+import android.Manifest
+import android.content.pm.PackageManager
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.core.content.ContextCompat
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -41,6 +46,23 @@ class MainActivity : ComponentActivity() {
     private lateinit var web: WebView
     private lateinit var root: FrameLayout
     private var streaming = false
+    private var pendingPermission: PermissionRequest? = null
+
+    // Hỏi quyền camera/micro của Android khi trang web xin dùng (để làm camera/micro ảo trên máy tính).
+    private val permLauncher = registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { _ ->
+        pendingPermission?.let { grantAllowed(it) }
+        pendingPermission = null
+    }
+
+    private fun grantAllowed(req: PermissionRequest) {
+        val ok = req.resources.filter {
+            (it == PermissionRequest.RESOURCE_VIDEO_CAPTURE && has(Manifest.permission.CAMERA)) ||
+                (it == PermissionRequest.RESOURCE_AUDIO_CAPTURE && has(Manifest.permission.RECORD_AUDIO))
+        }
+        if (ok.isEmpty()) req.deny() else req.grant(ok.toTypedArray())
+    }
+
+    private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
     private var captured = false
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -109,6 +131,15 @@ class MainActivity : ComponentActivity() {
                 loader.shouldInterceptRequest(request.url)
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onPermissionRequest(request: PermissionRequest) {
+                runOnUiThread {
+                    val need = mutableListOf<String>()
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources && !has(Manifest.permission.CAMERA)) need += Manifest.permission.CAMERA
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources && !has(Manifest.permission.RECORD_AUDIO)) need += Manifest.permission.RECORD_AUDIO
+                    if (need.isEmpty()) grantAllowed(request)
+                    else { pendingPermission = request; permLauncher.launch(need.toTypedArray()) }
+                }
+            }
             override fun onConsoleMessage(m: ConsoleMessage): Boolean {
                 android.util.Log.d("TailDesk", "${m.message()} (${m.sourceId()}:${m.lineNumber()})")
                 return true
@@ -175,6 +206,14 @@ class MainActivity : ComponentActivity() {
     // Khi đang khoá chuột, phím Esc giữ lâu để thả chuột (giống trình duyệt).
     private var escDownAt = 0L
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        // Nút tay cầm (kể cả nút B) chỉ gửi cho trang điều khiển, không bị Android hiểu là nút Back.
+        val src = event.source
+        val isPad = (src and InputDevice.SOURCE_GAMEPAD) == InputDevice.SOURCE_GAMEPAD ||
+            (src and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK
+        if (streaming && isPad && KeyEvent.isGamepadButton(event.keyCode)) {
+            web.dispatchKeyEvent(event)
+            return true
+        }
         if (captured && event.keyCode == KeyEvent.KEYCODE_ESCAPE) {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) escDownAt = System.currentTimeMillis()
             if (event.action == KeyEvent.ACTION_UP && System.currentTimeMillis() - escDownAt > 800) { releaseCapture(); return true }

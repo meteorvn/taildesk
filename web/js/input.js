@@ -348,8 +348,9 @@ export class InputController {
         const accel = 1 + Math.min(speed, 2.5) * 0.7;
         const r = this.contentRect();
         const sens = this.settings.touchpadSpeed || 1.4;
-        this.pred.x = clamp(this.pred.x + dx * sens * accel / r.width * this.zoom, 0, 1);
-        this.pred.y = clamp(this.pred.y + dy * sens * accel / r.height * this.zoom, 0, 1);
+        // r đã gồm mức phóng to → khi phóng to, con trỏ đi chậm lại tương ứng (cùng quãng đường trên màn hình điện thoại).
+        this.pred.x = clamp(this.pred.x + dx * sens * accel / r.width, 0, 1);
+        this.pred.y = clamp(this.pred.y + dy * sens * accel / r.height, 0, 1);
         this.pred.t = now();
         t.lt = now();
         this.moveAbs(this.pred.x, this.pred.y);

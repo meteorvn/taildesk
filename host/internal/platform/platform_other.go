@@ -80,3 +80,29 @@ func ConfigureCmd(*exec.Cmd) {}
 func AttachKillJob(int)      {}
 
 func GetCaret() Caret { return Caret{} }
+
+type XUSBReport struct {
+	Buttons                   uint16
+	LeftTrigger, RightTrigger uint8
+	LX, LY, RX, RY            int16
+}
+type Gamepads struct{}
+
+func NewGamepads() (*Gamepads, error)                                    { return nil, errUnsupported }
+func (*Gamepads) Update(int, XUSBReport, func(large, small uint8)) error { return errUnsupported }
+func (*Gamepads) Remove(int)                                             {}
+func (*Gamepads) Close()                                                 {}
+
+type VirtualCamera struct{ W, H int }
+
+func NewVirtualCamera(int, int, float32) (*VirtualCamera, error) { return nil, errUnsupported }
+func (*VirtualCamera) Send([]byte)                               {}
+func (*VirtualCamera) Close()                                    {}
+
+var VirtualMicNames = []string{"CABLE Input"}
+
+func HasVirtualMic() bool { return false }
+func PlayToDevice(ctx context.Context, names []string, ready func(AudioFormat, string) (io.Reader, error)) error {
+	return errUnsupported
+}
+func SetSpeakerMute(bool) (bool, error) { return false, errUnsupported }

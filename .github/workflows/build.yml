@@ -46,6 +46,28 @@ jobs:
           go test ./...
           go build -trimpath -ldflags "-s -w -H=windowsgui -X main.Version=$env:TAILDESK_VERSION" -o ..\dist\host\taildesk.exe .
 
+      - uses: ilammy/msvc-dev-cmd@v1
+        with: { arch: x64 }
+
+      - name: Build ViGEmClient.dll (tay cầm ảo)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/nefarius/ViGEmClient vigem
+          cl /nologo /LD /O2 /EHsc /MT /DVIGEM_DYNAMIC /DVIGEM_EXPORTS /DUNICODE /D_UNICODE /DWIN32_LEAN_AND_MEAN /Ivigem\include vigem\src\*.cpp setupapi.lib /Fe:dist\host\ViGEmClient.dll
+          $ex = (dumpbin /exports dist\host\ViGEmClient.dll | Select-String "vigem_(alloc|connect|target_x360_update)").Count
+          Write-Host "::notice title=ViGEmClient::Xuất $ex hàm cần dùng"
+
+      - name: Build softcam.dll (camera ảo)
+        continue-on-error: true
+        run: |
+          git clone --depth 1 https://github.com/tshino/softcam softcam
+          msbuild softcam\softcam.sln /m /p:Configuration=Release /p:Platform=x64 /p:PlatformToolset=v143 /p:WindowsTargetPlatformVersion=10.0 /v:minimal
+          $dll = Get-ChildItem softcam -Recurse -Filter softcam.dll | Where-Object { $_.FullName -match "x64" -and $_.FullName -match "Release" } | Select-Object -First 1
+          if (-not $dll) { $dll = Get-ChildItem softcam -Recurse -Filter softcam.dll | Select-Object -First 1 }
+          Copy-Item $dll.FullName dist\host\softcam.dll
+          $ex = (dumpbin /exports dist\host\softcam.dll | Select-String "scCreateCamera|scSendFrame|DllRegisterServer").Count
+          Write-Host "::notice title=softcam::$($dll.FullName) – xuất $ex hàm"
+
       - name: Cài Inno Setup + gói tiếng Việt
         run: |
           choco install innosetup -y --no-progress
@@ -77,6 +99,7 @@ jobs:
           Start-Sleep 8
           $i = Invoke-RestMethod http://127.0.0.1:41990/api/info
           Write-Host "::notice title=Host smoke test::$($i | ConvertTo-Json -Compress)"
+          Get-ChildItem dist\host -Filter *.dll | ForEach-Object { Write-Host "::notice title=DLL::$($_.Name) $($_.Length) byte" }
           if ($i.app -ne "taildesk") { Write-Host "::warning title=Host smoke test::Host không phản hồi"; throw "Host không phản hồi" }
           Get-Content "$env:APPDATA\TailDesk\taildesk.log" -ErrorAction SilentlyContinue | Select-Object -Last 15 | ForEach-Object { Write-Host "::notice title=Host log::$_" }
           Stop-Process $p

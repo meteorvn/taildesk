@@ -31,6 +31,8 @@ type StreamSettings struct {
 	Audio         bool     `json:"audio"`
 	ColorAccurate bool     `json:"colorAccurate"` // chuyển màu BT.709 bằng CPU, chính xác nhất cho đồ hoạ
 	DrawCursor    bool     `json:"drawCursor"`    // vẽ con trỏ chuột thẳng vào hình (thay cho con trỏ do client vẽ)
+	Smooth        bool     `json:"smooth"`        // chống xé/vỡ hình khi mạng yếu: bộ đệm lớn hơn, chất lượng đều hơn
+	AudioOut      string   `json:"audioOut"`      // client | host | both: âm thanh phát ở đâu
 }
 
 func (s *StreamSettings) normalize(cfg Config) {
@@ -48,6 +50,11 @@ func (s *StreamSettings) normalize(cfg Config) {
 	}
 	if s.Kbps > 300000 {
 		s.Kbps = 300000
+	}
+	switch s.AudioOut {
+	case "client", "host", "both":
+	default:
+		s.AudioOut = "both"
 	}
 	switch s.Mode {
 	case "gaming", "balanced", "graphics":
@@ -185,6 +192,10 @@ func encoderArgs(e Encoder, s StreamSettings) []string {
 	vbvFrames := 2
 	if s.Mode == "graphics" {
 		vbvFrames = s.FPS / 4 // đồ hoạ: cho phép khung I lớn hơn để chữ và nét mảnh sắc hơn
+	}
+	if s.Smooth {
+		// Mạng yếu/bitrate thấp: bộ đệm ~0,5 giây để khung hình không bị vỡ khối hoặc rách khi cảnh thay đổi nhiều.
+		vbvFrames = max(vbvFrames, s.FPS/2)
 	}
 	buf := fmt.Sprintf("%dk", kbps*vbvFrames/s.FPS+1)
 	gop := fmt.Sprint(s.FPS * 4)

@@ -16,6 +16,9 @@
 #define FFBase       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
 #define FFmpegUrls   "ffmpeg-n8.1-latest-win64-gpl-8.1.zip|ffmpeg-n9.0-latest-win64-gpl-9.0.zip|ffmpeg-n8.0-latest-win64-gpl-8.0.zip|ffmpeg-master-latest-win64-gpl.zip"
 #define TailscaleUrl "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
+#define ViGEmUrl     "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+#define VBCableBase  "https://download.vb-audio.com/Download_CABLE/"
+#define VBCableZips  "VBCABLE_Driver_Pack45.zip|VBCABLE_Driver_Pack43.zip"
 
 [Setup]
 AppId={{8C1E4F7A-3B2D-4E8F-9A61-5D7C0B2E9F14}
@@ -58,6 +61,12 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 TaskAutostart=Tự chạy TailDesk khi đăng nhập Windows (khuyên dùng)
 TaskTailscale=Tải và cài Tailscale (để kết nối khi ở ngoài mạng nhà/công ty)
 TaskDesktop=Tạo biểu tượng ngoài màn hình Desktop
+TaskGamepad=Tay cầm chơi game: cài driver ViGEmBus (tay cầm trên điện thoại thành tay cầm Xbox)
+TaskVCam=Camera ảo: dùng camera của điện thoại/máy tính bảng làm webcam cho máy này
+TaskVMic=Micro ảo: tải và cài VB-CABLE (miễn phí, có hỏi xác nhận cài driver)
+GroupExtra=Tính năng thêm:
+StepGamepad=Đang cài driver tay cầm ViGEmBus…
+StepVMic=Đang cài micro ảo VB-CABLE (hãy bấm "Install" nếu Windows hỏi)…
 GroupOptions=Tuỳ chọn:
 DlFFmpeg=Đang tải FFmpeg (bộ mã hoá video, khoảng 150 MB)…
 DlTailscale=Đang tải Tailscale…
@@ -75,10 +84,15 @@ TailscaleNote=Tailscale vẫn được giữ lại. Nếu muốn gỡ, vào Sett
 Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:GroupOptions}"
 Name: "tailscale"; Description: "{cm:TaskTailscale}"; GroupDescription: "{cm:GroupOptions}"; Check: not TailscaleInstalled
 Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:GroupOptions}"; Flags: unchecked
+Name: "gamepad"; Description: "{cm:TaskGamepad}"; GroupDescription: "{cm:GroupExtra}"; Check: not ViGEmInstalled
+Name: "vcam"; Description: "{cm:TaskVCam}"; GroupDescription: "{cm:GroupExtra}"
+Name: "vmic"; Description: "{cm:TaskVMic}"; GroupDescription: "{cm:GroupExtra}"; Flags: unchecked; Check: not VBCableInstalled
 
 [Files]
 Source: "..\dist\host\taildesk.exe"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\host\assets\taildesk.ico"; DestDir: "{app}"; Flags: ignoreversion
+Source: "..\dist\host\ViGEmClient.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
+Source: "..\dist\host\softcam.dll"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 Source: "..\web\*"; DestDir: "{app}\web"; Flags: ignoreversion recursesubdirs createallsubdirs
 Source: "..\LICENSE.txt"; DestDir: "{app}"; Flags: ignoreversion skipifsourcedoesntexist
 #ifdef OFFLINE
@@ -95,6 +109,7 @@ Filename: "{autopf}\Tailscale\tailscale-ipn.exe"; Description: "{cm:RunTailscale
 
 [UninstallRun]
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"
+Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\softcam.dll"""; Flags: runhidden; RunOnceId: "UnregCam"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""{#TaskName}"" /F"; Flags: runhidden; RunOnceId: "DelTask"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FwRule}"""; Flags: runhidden; RunOnceId: "DelFw"
 
@@ -125,6 +140,16 @@ begin
   if TailscaleInstalled then
     if Exec(TailscaleExe, 'status', '', SW_HIDE, ewWaitUntilTerminated, Code) then
       Result := (Code = 0);
+end;
+
+function ViGEmInstalled: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\ViGEmBus');
+end;
+
+function VBCableInstalled: Boolean;
+begin
+  Result := RegKeyExists(HKLM, 'SYSTEM\CurrentControlSet\Services\VBAudioVACMME');
 end;
 
 function FFmpegPresent: Boolean;
@@ -195,7 +220,7 @@ begin
 #endif
   // Ưu tiên cài Tailscale bằng winget; chỉ tải MSI khi máy không có winget.
   NeedTsMsi := WizardIsTaskSelected('tailscale') and not FileExists(WingetExe);
-  if not NeedFF and not NeedTsMsi then Exit;
+  if not NeedFF and not NeedTsMsi and not WizardIsTaskSelected('gamepad') and not WizardIsTaskSelected('vmic') then Exit;
 
   DownloadPage.Show;
   try
@@ -220,6 +245,21 @@ begin
     end;
     if NeedTsMsi then
       TryDownload('{#TailscaleUrl}', 'tailscale.msi');
+    if WizardIsTaskSelected('gamepad') then
+      TryDownload('{#ViGEmUrl}', 'vigembus.exe');
+    if WizardIsTaskSelected('vmic') then
+    begin
+      Urls := '{#VBCableZips}' + '|';
+      Ok := False;
+      while (not Ok) and (Length(Urls) > 0) do
+      begin
+        P := Pos('|', Urls);
+        U := Copy(Urls, 1, P - 1);
+        Delete(Urls, 1, P);
+        if U <> '' then
+          Ok := TryDownload('{#VBCableBase}' + U, 'vbcable.zip');
+      end;
+    end;
   finally
     DownloadPage.Hide;
   end;
@@ -259,6 +299,32 @@ begin
     ShellExecAsOriginalUser('open', 'https://tailscale.com/download/windows', '', '', SW_SHOWNORMAL, ewNoWait, P);
 end;
 
+procedure InstallExtras;
+var
+  F, Tmp, Ps: String;
+  Code: Integer;
+begin
+  F := ExpandConstant('{tmp}\vigembus.exe');
+  if WizardIsTaskSelected('gamepad') and FileExists(F) then
+  begin
+    WizardForm.StatusLabel.Caption := CustomMessage('StepGamepad');
+    RunHidden(F, '/exenoui /qn /norestart');
+  end;
+  if WizardIsTaskSelected('vcam') and FileExists(ExpandConstant('{app}\softcam.dll')) then
+    RunHidden(ExpandConstant('{sys}\regsvr32.exe'), '/s "' + ExpandConstant('{app}\softcam.dll') + '"');
+  F := ExpandConstant('{tmp}\vbcable.zip');
+  if WizardIsTaskSelected('vmic') and FileExists(F) then
+  begin
+    WizardForm.StatusLabel.Caption := CustomMessage('StepVMic');
+    Tmp := ExpandConstant('{tmp}\vbc');
+    Ps := '-NoProfile -ExecutionPolicy Bypass -Command "Expand-Archive -LiteralPath ''' + F + ''' -DestinationPath ''' + Tmp + ''' -Force"';
+    RunHidden(ExpandConstant('{sys}\WindowsPowerShell\v1.0\powershell.exe'), Ps);
+    // Windows sẽ hỏi xác nhận cài driver: cửa sổ phải hiện để người dùng bấm "Install".
+    Exec(Tmp + '\VBCABLE_Setup_x64.exe', '-i -h', Tmp, SW_SHOW, ewWaitUntilTerminated, Code);
+    Log('VB-CABLE setup -> ' + IntToStr(Code));
+  end;
+end;
+
 procedure SetupFirewall;
 var
   Netsh, App: String;
@@ -292,6 +358,7 @@ begin
   begin
     ExtractFFmpeg;
     InstallTailscale;
+    InstallExtras;
     SetupFirewall;
     SetupAutostart;
   end;
