@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"runtime/debug"
@@ -77,6 +78,10 @@ func (a *App) routes() http.Handler {
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("POST /api/admin/https-check", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		a.tls.Recheck()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("POST /api/admin/open-client", a.admin(func(w http.ResponseWriter, r *http.Request) {
 		a.openWindow("client")
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -138,12 +143,22 @@ func (a *App) admin(h http.HandlerFunc) http.HandlerFunc {
 			http.Error(w, "Host không hợp lệ", http.StatusForbidden)
 			return
 		}
-		if o := r.Header.Get("Origin"); o != "" && !strings.HasPrefix(o, "http://127.0.0.1") && !strings.HasPrefix(o, "http://localhost") {
+		if o := r.Header.Get("Origin"); o != "" && !loopbackOrigin(o) {
 			http.Error(w, "Origin không hợp lệ", http.StatusForbidden)
 			return
 		}
 		h(w, r)
 	}
+}
+
+// loopbackOrigin: trang đang gọi có phải mở từ chính máy này không (http hoặc https).
+func loopbackOrigin(o string) bool {
+	u, err := url.Parse(o)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") {
+		return false
+	}
+	h := u.Hostname()
+	return h == "127.0.0.1" || h == "localhost" || h == "::1"
 }
 
 func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
@@ -153,6 +168,13 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 		"app": "taildesk", "version": Version, "id": cfg.HostID, "name": cfg.Name,
 		"authorized": ok, "tailscaleAuto": cfg.TailscaleAuto,
 	}
+	// Máy này có HTTPS trên cùng cổng. Tên có chứng chỉ tin cậy chỉ báo cho thiết bị đã được phép
+	// hoặc đang ở trong tailnet (vốn đã nhìn thấy tên đó).
+	https := map[string]any{"name": ""}
+	if ip := remoteIP(r); ok || (ip != nil && isTailscaleIP(ip)) {
+		https["name"] = a.tls.TrustedName()
+	}
+	resp["https"] = https
 	if ok {
 		resp["caller"] = caller
 		resp["codecs"] = codecsAvailable(a.Encoders())
@@ -272,10 +294,10 @@ func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
 		"ffmpeg": map[string]string{"path": a.ffmpeg, "version": a.ffver},
 		"config": map[string]any{
 			"name": cfg.Name, "allowLan": cfg.AllowLAN, "allowTailscale": cfg.AllowTailscale,
-			"tailscaleAuto": cfg.TailscaleAuto, "allowedLogins": cfg.AllowedLogins,
+			"tailscaleAuto": cfg.TailscaleAuto, "allowedLogins": cfg.AllowedLogins, "tailscaleHttps": cfg.TailscaleHTTPS,
 			"defaultFps": cfg.DefaultFPS, "defaultKbps": cfg.DefaultKbps, "defaultMode": cfg.DefaultMode, "audio": cfg.Audio,
 		},
-		"pen": platform.PenSupported(), "logs": logs, "exe": exe,
+		"pen": platform.PenSupported(), "logs": logs, "exe": exe, "https": a.tls.State(),
 	})
 }
 
@@ -286,6 +308,7 @@ func (a *App) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		AllowTailscale *bool     `json:"allowTailscale"`
 		TailscaleAuto  *bool     `json:"tailscaleAuto"`
 		AllowedLogins  *[]string `json:"allowedLogins"`
+		TailscaleHTTPS *bool     `json:"tailscaleHttps"`
 		DefaultFPS     *int      `json:"defaultFps"`
 		DefaultKbps    *int      `json:"defaultKbps"`
 		DefaultMode    *string   `json:"defaultMode"`
@@ -328,6 +351,12 @@ func (a *App) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		if req.Audio != nil {
 			c.Audio = *req.Audio
 		}
+		if req.TailscaleHTTPS != nil {
+			c.TailscaleHTTPS = *req.TailscaleHTTPS
+		}
 	})
+	if req.TailscaleHTTPS != nil {
+		a.tls.Recheck()
+	}
 	writeJSON(w, 200, map[string]bool{"ok": true})
 }

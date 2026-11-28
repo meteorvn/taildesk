@@ -30,9 +30,24 @@ MÁY TÍNH HIỆN "KHÔNG TRỰC TUYẾN" TRÊN TRANG WEB?
 - Từ bản 1.2, trình duyệt gọi thẳng tới máy tính (giống ứng dụng Android), không phụ thuộc
   việc NAS có tới được máy tính hay không. Thiết bị đang mở trang phải cùng mạng LAN hoặc
   cùng Tailscale với máy tính.
-- Nếu mở trang bằng HTTPS: trình duyệt không cho gọi thẳng, mọi thứ phải đi qua NAS. Khi đó hãy
-  nhập địa chỉ LAN của máy tính (192.168.x.x), vì Tailscale trên Synology thường không cho NAS
-  tự kết nối ra địa chỉ 100.x.x.x.
+- Nếu mở trang NAS bằng HTTPS: trình duyệt chỉ gọi thẳng được tới máy tính qua https. Hãy nhập
+  máy tính bằng tên Tailscale (…ts.net) sau khi bật "Dùng chứng chỉ HTTPS của Tailscale" trong
+  TailDesk trên máy tính. Hoặc nhập địa chỉ LAN (192.168.x.x) để NAS chuyển tiếp giúp, vì
+  Tailscale trên Synology thường không cho NAS tự kết nối ra địa chỉ 100.x.x.x.
+
+CAMERA, MICRO TRÊN BẢN WEB
+Trình duyệt chỉ cho trang web dùng camera, micro khi địa chỉ bắt đầu bằng https://. Trang trên NAS
+chạy http://, nên khi bấm nút camera hoặc micro, trang sẽ hiện hướng dẫn. Có 3 cách:
+1. Mở bản HTTPS do chính máy tính phục vụ (TailDesk trên máy tính từ bản 1.2.4, cùng cổng 41990):
+     https://<địa-chỉ-máy-tính>:41990
+   Mở bằng địa chỉ IP thì trình duyệt cảnh báo lần đầu: chọn Nâng cao → Tiếp tục truy cập.
+   Muốn không bị cảnh báo: bật HTTPS Certificates trong trang quản trị Tailscale (mục DNS), bật
+   "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển TailDesk trên máy tính, rồi mở
+     https://<tên-máy>.<tailnet>.ts.net:41990
+2. Giữ trang trên NAS và cho phép riêng trong Chrome: mở
+     chrome://flags/#unsafely-treat-insecure-origin-as-secure
+   dán http://<IP-NAS>:8080 vào ô, chọn Enabled, bấm Relaunch.
+3. Dùng ứng dụng TailDesk cho Android (chạy được trên Chromebook): không cần HTTPS.
 
 DÙNG QUA TAILSCALE (khi ở ngoài)
 - Cài gói Tailscale trên NAS (Trung tâm gói → Tailscale) và đăng nhập.

@@ -61,6 +61,13 @@
         <h3>Địa chỉ của máy này</h3>
         <div id="addrs" class="muted">Đang tải…</div>
       </section>
+
+      <section class="card">
+        <h3>Bản web bảo mật (HTTPS)</h3>
+        <div class="muted" style="font-size:13px">Trình duyệt chỉ cho bản web dùng camera, micro và clipboard khi mở bằng https://. Ứng dụng Android và Windows không cần.</div>
+        <div id="httpsInfo"></div>
+        <label class="switch" style="margin-top:10px"><span>Dùng chứng chỉ HTTPS của Tailscale<small>Mở bằng tên máy …ts.net sẽ không bị trình duyệt cảnh báo. Tên máy này sẽ nằm trong sổ chứng chỉ công khai trên Internet.</small></span><input type="checkbox" data-cfg="tailscaleHttps"></label>
+      </section>
     </div>
 
     <div>
@@ -126,6 +133,7 @@ function addrRow(label, value) {
   return `<div class="addr"><div><small>${label}</small><b>${esc(value)}</b></div><button class="copy" data-copy="${esc(value)}">Chép</button></div>`;
 }
 
+let httpsKey = '';
 function render(s) {
   state = s;
   $('#ver').textContent = `Phiên bản ${s.version} · cổng ${s.port}/TCP, ${s.udpPort}/UDP`;
@@ -145,6 +153,24 @@ function render(s) {
     if (s.tailscale.dnsName) a += addrRow('Tên Tailscale (MagicDNS)', s.tailscale.dnsName);
   }
   $('#addrs').innerHTML = a || 'Không tìm thấy địa chỉ mạng.';
+
+  const hs = s.https || {};
+  const tip = {
+    none: 'Máy này chưa cài Tailscale nên chưa lấy được chứng chỉ.',
+    stopped: 'Tailscale chưa đăng nhập nên chưa lấy được chứng chỉ.',
+    off: 'Tailscale của bạn chưa bật chứng chỉ HTTPS. Mở trang quản trị Tailscale → DNS, bật <b>MagicDNS</b> và <b>HTTPS Certificates</b>, rồi bấm “Kiểm tra lại”.',
+    wait: 'Đang lấy chứng chỉ từ Tailscale… (lần đầu mất khoảng một phút)',
+    error: 'Chưa lấy được chứng chỉ: ' + esc(hs.error || ''),
+  }[hs.state] || '';
+  const ipEx = (s.lanIPs || [])[0] || (s.tailscale?.ips || []).find(x => !x.includes(':')) || '192.168.1.20';
+  const key = JSON.stringify([hs, ipEx, s.port]);
+  if (key !== httpsKey) { // chỉ vẽ lại khi có thay đổi, để nút không bị mất giữa lúc bấm
+    httpsKey = key;
+    $('#httpsInfo').innerHTML =
+      (hs.name ? addrRow('Qua Tailscale · không có cảnh báo', `https://${hs.name}:${s.port}`) : '') +
+      (hs.selfSigned ? `<div class="muted" style="font-size:13px;margin-top:8px">Mở bằng địa chỉ IP: thêm https:// phía trước, ví dụ <b>https://${esc(ipEx)}:${s.port}</b>. Trình duyệt sẽ cảnh báo lần đầu; chọn “Nâng cao” → “Tiếp tục truy cập”.</div>` : '') +
+      (tip && !hs.name ? `<div class="muted" style="font-size:13px;margin-top:8px">${tip}${['off', 'error', 'stopped'].includes(hs.state) ? ' <button class="btn ghost mini" id="btnHttps" style="margin-left:6px">Kiểm tra lại</button>' : ''}</div>` : '');
+  }
 
   $('#sessions').innerHTML = busy ? s.sessions.map(x => `
     <div class="list-row"><div><b>${esc(x.caller.name)}</b>
@@ -187,6 +213,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.copy) { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Đã chép ' + b.dataset.copy); } catch { toast(b.dataset.copy); } }
   if (b.dataset.del && confirm('Gỡ thiết bị này? Thiết bị sẽ phải nhập lại mã PIN.')) { await api('devices/' + b.dataset.del, 'DELETE'); refresh(); }
   if (b.hasAttribute('data-kick')) { await api('kick', 'POST'); refresh(); }
+  if (b.id === 'btnHttps') { await api('https-check', 'POST'); toast('Đang hỏi lại Tailscale…'); setTimeout(refresh, 3000); }
 });
 $('#btnClient').onclick = async () => { try { await api('open-client', 'POST'); } catch (e) { toast(e.message); } };
 $('#btnPin').onclick = async () => { await api('pin', 'POST'); refresh(); };

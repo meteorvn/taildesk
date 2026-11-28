@@ -2,6 +2,7 @@
 package main
 
 import (
+	"crypto/tls"
 	"flag"
 	"fmt"
 	"log"
@@ -20,7 +21,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.2.3"
+var Version = "1.2.4"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -32,6 +33,7 @@ type App struct {
 	udpMux ice.UDPMux
 	exeDir string
 	tray   *platform.Tray
+	tls    *tlsManager
 
 	mu       sync.Mutex
 	sessions map[string]*Session
@@ -286,12 +288,27 @@ func main() {
 		a.logf("Không mở được cổng UDP %d (%v) – dùng cổng ngẫu nhiên", c.UDPPort, err)
 	}
 
-	srv := &http.Server{Addr: fmt.Sprintf(":%d", c.Port), Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second}
+	// HTTP và HTTPS chạy chung một cổng (xem tls.go). HTTPS cần cho camera/micro trên bản web.
+	a.tls = newTLSManager(filepath.Join(configDir(), "tls"), a.logf)
+	a.tls.enabled = func() bool { return a.cfg.Get().TailscaleHTTPS }
+	go a.tls.loop()
+	srv := &http.Server{Addr: fmt.Sprintf(":%d", c.Port), Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(quietTLSLog{}, "", 0)}
+	ln, err := net.Listen("tcp", srv.Addr)
+	if err != nil {
+		a.logf("Lỗi máy chủ: %v", err)
+		platform.MessageBox("TailDesk", fmt.Sprintf("Không mở được cổng %d vì một chương trình khác đang dùng cổng này.\n\nHãy tắt chương trình đó, hoặc đổi \"port\" trong file:\n%s\n\n%v", c.Port, filepath.Join(configDir(), "config.json"), err))
+		os.Exit(1)
+	}
+	plainLn, tlsLn := splitTLS(ln)
+	a.logf("TailDesk %s đang chạy: cổng %d (HTTP + HTTPS) và %d (UDP)", Version, c.Port, c.UDPPort)
 	go func() {
-		a.logf("TailDesk %s đang chạy: cổng %d (HTTP) và %d (UDP)", Version, c.Port, c.UDPPort)
-		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+		if err := srv.Serve(tls.NewListener(tlsLn, a.tls.config())); err != nil && err != http.ErrServerClosed {
+			a.logf("Lỗi máy chủ HTTPS: %v", err)
+		}
+	}()
+	go func() {
+		if err := srv.Serve(plainLn); err != nil && err != http.ErrServerClosed {
 			a.logf("Lỗi máy chủ: %v", err)
-			platform.MessageBox("TailDesk", fmt.Sprintf("Không mở được cổng %d vì một chương trình khác đang dùng cổng này.\n\nHãy tắt chương trình đó, hoặc đổi \"port\" trong file:\n%s\n\n%v", c.Port, filepath.Join(configDir(), "config.json"), err))
 			os.Exit(1)
 		}
 	}()

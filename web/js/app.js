@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.3';
+const VERSION = '1.2.4';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -144,9 +144,11 @@ async function hostMenu(h) {
       <button data-v="edit">✏️ Sửa tên / địa chỉ</button>
       <button data-v="pair">🔑 Ghép nối lại bằng mã PIN</button>
       <button data-v="forget">🧹 Quên quyền truy cập trên thiết bị này</button>
+      ${needsHttps() ? '<button data-v="https">🔒 Mở bản HTTPS (để dùng camera, micro)</button>' : ''}
       <button data-v="remove" class="danger">🗑️ Xoá khỏi danh sách</button>
     </div>`, (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => close(b.dataset.v)));
   if (act === 'edit') editHost(h);
+  if (act === 'https') httpsSheet(h, null, 'Mở bản HTTPS');
   if (act === 'pair') { api.forgetToken(h); if (await pairDialog(h)) toast('Đã ghép nối'); renderHome(); }
   if (act === 'forget') { api.forgetToken(h); toast('Đã xoá mã truy cập đã lưu'); renderHome(); }
   if (act === 'remove') { await api.removeHost(h); renderHome(); }
@@ -216,6 +218,52 @@ async function pairDialog(h, info) {
         btn.disabled = false;
       }
     };
+  });
+}
+
+// ---------- Bản web bảo mật (HTTPS) ----------
+// Trình duyệt chỉ cho trang web dùng camera, micro, clipboard khi trang chạy HTTPS (hoặc localhost).
+const needsHttps = () => !api.env.native && !window.isSecureContext;
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); return true; } catch {}
+  try { // trang http không có navigator.clipboard → dùng cách cũ
+    const ta = document.createElement('textarea'); ta.value = t; ta.style.cssText = 'position:fixed;opacity:0';
+    document.body.appendChild(ta); ta.select(); const ok = document.execCommand('copy'); ta.remove(); return ok;
+  } catch { return false; }
+}
+
+function httpsLinks(h, inf) {
+  const port = h.port || 41990, name = inf?.https?.name || '', out = [];
+  if (name) out.push({ url: `https://${name}:${port}/?https=1`, label: `${name}:${port}`, note: 'Qua Tailscale · không có cảnh báo' });
+  if (h.address.toLowerCase() !== name.toLowerCase()) out.push({ url: `https://${api.hostPart(h.address)}:${port}/?https=1`, label: `${h.address}:${port}`, note: 'Trình duyệt cảnh báo lần đầu: chọn “Nâng cao” → “Tiếp tục truy cập”' });
+  return out;
+}
+
+async function httpsSheet(h, inf, title) {
+  if (!inf && h) { try { inf = await api.info(h); } catch {} }
+  const links = h && inf?.https ? httpsLinks(h, inf) : [];
+  const FLAG = 'chrome://flags/#unsafely-treat-insecure-origin-as-secure';
+  await openSheet(`
+    <h2>${esc(title)}</h2>
+    <p class="sub">Trình duyệt chỉ cho trang web dùng camera, micro và clipboard khi địa chỉ bắt đầu bằng <b>https://</b>. Trang này đang chạy http://. Chọn một trong các cách dưới đây.</p>
+    <div class="help">
+      <h3>Cách 1 · Mở bản HTTPS của máy tính</h3>
+      ${links.length ? `<div class="menu-list">${links.map(l => `<a href="${esc(l.url)}"><b>https://${esc(l.label)}</b><small>${l.note}</small></a>`).join('')}</div>
+        <p>Trang mới do chính máy tính phục vụ. Bấm “Kết nối” ở đó rồi bật camera hoặc micro.${session ? ' Phiên đang chạy sẽ ngắt.' : ''}
+        ${inf.https.name ? '' : 'Muốn không còn cảnh báo: bật <b>HTTPS Certificates</b> trong trang quản trị Tailscale (mục DNS), rồi bật “Dùng chứng chỉ HTTPS của Tailscale” trong TailDesk trên máy tính.'}</p>`
+      : `<p>${inf ? 'Máy tính đang chạy TailDesk bản cũ, chưa có HTTPS. Hãy cập nhật TailDesk trên máy tính lên bản 1.2.4 trở lên.' : 'Chưa liên lạc được với máy tính để lấy địa chỉ HTTPS.'}</p>`}
+      <h3>Cách 2 · Cho phép riêng trang này trong Chrome</h3>
+      <ul><li>Mở thẻ mới, nhập <b>${FLAG}</b></li>
+      <li>Dán <b>${esc(location.origin)}</b> vào ô, chọn <b>Enabled</b>, rồi bấm <b>Relaunch</b></li></ul>
+      <div class="sheet-actions" style="justify-content:flex-start;margin-top:8px"><button class="btn ghost mini" data-copy="${FLAG}">Chép địa chỉ cài đặt</button><button class="btn ghost mini" data-copy="${esc(location.origin)}">Chép địa chỉ trang này</button></div>
+      <h3>Cách 3 · Dùng ứng dụng TailDesk</h3>
+      <p>Ứng dụng Android (chạy được trên Chromebook) và ứng dụng Windows dùng được camera, micro mà không cần HTTPS.</p>
+    </div>
+    <div class="sheet-actions"><button class="btn" data-close>Đóng</button></div>`, (sh, close) => {
+    sh.querySelector('[data-close]').onclick = () => close();
+    sh.querySelectorAll('[data-copy]').forEach(b => b.onclick = async () => toast(await copyText(b.dataset.copy) ? 'Đã chép ' + b.dataset.copy : b.dataset.copy, 4000));
+    sh.querySelectorAll('a[href]').forEach(a => a.addEventListener('click', () => { if (session) endSession(); })); // ngắt gọn phiên cũ trước khi rời trang
   });
 }
 
@@ -290,6 +338,10 @@ function helpSheet() {
       <li>Tắt nút “Zoom: máy này”: mọi thao tác chạm (nhiều ngón, vuốt, chụm, giữ lâu) được gửi nguyên sang máy tính, như thể máy tính có màn hình cảm ứng</li></ul>
       <h3>Bút stylus</h3>
       <ul><li>Lực nhấn, độ nghiêng, đầu tẩy và nút bên được gửi tới Windows Ink. Khi đang dùng bút, chạm bằng tay bị bỏ qua.</li></ul>
+      <h3>Camera, micro trên bản web</h3>
+      <ul><li>Trình duyệt chỉ cho dùng camera, micro khi trang chạy <b>https://</b>. Máy tính chạy TailDesk có sẵn bản HTTPS ở cùng địa chỉ và cổng: <b>https://địa-chỉ-máy:41990</b>.</li>
+      <li>Mở bằng địa chỉ IP thì trình duyệt cảnh báo một lần. Muốn không bị cảnh báo: bật <b>HTTPS Certificates</b> trong Tailscale và bật “Dùng chứng chỉ HTTPS của Tailscale” trong TailDesk trên máy tính, rồi mở bằng tên máy (…ts.net).</li>
+      <li>Ứng dụng Android và ứng dụng Windows không cần bước này.</li></ul>
       <h3>Bàn phím & chuột thật</h3>
       <ul><li><b>Ctrl+Alt+Shift+M</b> thanh công cụ · <b>+S</b> thông số · <b>+Z</b> khoá/thả chuột cho game · <b>+Q</b> ngắt kết nối</li>
       <li>Trong game bắn súng, bật “Chế độ game” để khoá chuột (di chuyển tương đối, không bị lệch).</li>
@@ -300,6 +352,7 @@ function helpSheet() {
 
 // ================= PHIÊN ĐIỀU KHIỂN =================
 let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null, pads = null;
+let curHost = null, curInfo = null; // máy đang kết nối và thông tin của nó
 const media = { cam: false, mic: false, facing: 'user' };
 
 function setConn(title, detail = '', show = true) {
@@ -328,6 +381,7 @@ async function connect(h) {
     try { inf = await api.info(h); } catch (e) { return endSession(e.message); }
     if (!inf.authorized) return endSession('Ghép nối chưa thành công');
   }
+  curHost = h; curInfo = inf;
   if (inf.busy) {
     const go = await openSheet(`<h2>Máy đang được điều khiển</h2><p class="sub">Một thiết bị khác đang kết nối tới ${esc(inf.name)}. Tiếp tục sẽ ngắt kết nối của thiết bị đó.</p>
       <div class="sheet-actions"><button class="btn ghost" data-v="0">Huỷ</button><button class="btn" data-v="1">Tiếp tục</button></div>`,
@@ -621,6 +675,10 @@ async function toggleMedia(kind) {
   if (!session) return;
   const caps = hello?.caps || {};
   const want = !media[kind];
+  if (want && needsHttps() && !navigator.mediaDevices?.getUserMedia) {
+    toggleToolbar(false);
+    return httpsSheet(curHost, curInfo, (kind === 'cam' ? 'Camera' : 'Micro') + ' cần trang HTTPS');
+  }
   if (want && kind === 'cam' && caps.virtualCam === false) toast('Máy tính chưa cài camera ảo. Chạy lại bộ cài TailDesk và chọn mục “Camera ảo”.', 5000);
   if (want && kind === 'mic' && caps.virtualMic === false) toast('Máy tính chưa cài micro ảo (VB-CABLE). Chạy lại bộ cài TailDesk và chọn mục “Micro ảo”.', 5000);
   try {
@@ -757,6 +815,11 @@ $('#tbStats').classList.toggle('on', settings.showStats);
   renderHome();
   // Liên kết nhanh: ?add=ip[:port]&name=… (dùng từ bảng điều khiển của host)
   const q = new URLSearchParams(location.search);
+  if (location.protocol === 'https:' && !api.env.native) $('#envLabel').textContent += ' · HTTPS';
+  if (q.get('https')) {
+    history.replaceState(null, '', location.pathname);
+    toast('Đang ở bản HTTPS. Bấm “Kết nối”, sau đó bật camera hoặc micro trên thanh công cụ.', 6000);
+  }
   if (q.get('add')) {
     const [addr, port] = q.get('add').split(/:(?=\d+$)/);
     history.replaceState(null, '', location.pathname);

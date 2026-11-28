@@ -41,6 +41,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Chống xé/vỡ hình khi mạng yếu**: bộ đệm mã hoá lớn hơn và bộ đệm hiển thị khoảng 80 ms. Tự bật khi bitrate ≤ 10 Mbps.
 - **Tay cầm chơi game**: tay cầm nối với điện thoại/máy tính bảng thành tay cầm Xbox 360 trên máy tính (driver ViGEmBus), có rung.
 - **Âm thanh phát ở**: thiết bị, máy tính hoặc cả hai.
+- **Bản web chạy được cả HTTP lẫn HTTPS trên cùng cổng 41990**: trình duyệt chỉ cho dùng camera, micro, clipboard trên trang https. Mở `https://<địa-chỉ-máy>:41990` (chứng chỉ tự ký, trình duyệt cảnh báo một lần), hoặc bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển để mở bằng tên máy `…ts.net` mà không bị cảnh báo.
 - **Camera và micro của thiết bị thành camera/micro ảo trên máy tính**: camera hiện tên "DirectShow Softcam" (Zoom, Meet, Discord, OBS). Micro phát vào VB-CABLE, trong ứng dụng chọn micro "CABLE Output".
 - **Bảo mật**:
   - Host chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10). Tường lửa Windows cũng chỉ mở cho các dải này.
@@ -78,7 +79,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 
 ### 2. Android / Chromebook
 - Cài `TailDesk-Android-x.y.z.apk` (cho phép "Cài ứng dụng không rõ nguồn gốc"). Trên Chromebook, cần bật hỗ trợ ứng dụng Android hoặc chế độ nhà phát triển để cài APK.
-- Hoặc trên Chromebook: mở bản web từ NAS rồi chọn **Cài đặt ứng dụng** trong menu Chrome (PWA). Cách này cần HTTPS, xem mục NAS.
+- Hoặc trên Chromebook: mở bản web rồi chọn **Cài đặt ứng dụng** trong menu Chrome (PWA). Cách này cần trang HTTPS có chứng chỉ được tin cậy: bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển TailDesk rồi mở `https://<tên-máy>.<tailnet>.ts.net:41990`.
 - Bấm **Thêm máy tính** và nhập IP LAN (vd `192.168.1.20`) hoặc IP/tên Tailscale (vd `100.88.12.34`, `legion-5.tailxxxx.ts.net`).
 
 ### 3. NAS Synology (Docker)

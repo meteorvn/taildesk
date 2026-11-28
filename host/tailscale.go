@@ -25,6 +25,8 @@ type TailscaleStatus struct {
 	Login     string   `json:"login"`
 	DNSName   string   `json:"dnsName"`
 	IPs       []string `json:"ips"`
+	// Tên máy mà Tailscale cấp được chứng chỉ HTTPS (rỗng = tailnet chưa bật HTTPS Certificates).
+	CertDomains []string `json:"certDomains"`
 }
 
 // PeerIdentity là danh tính Tailscale của thiết bị đang kết nối.
@@ -85,6 +87,26 @@ func runTS(timeout time.Duration, args ...string) ([]byte, error) {
 	return cmd.Output()
 }
 
+// runTSAll giống runTS nhưng lấy cả thông báo lỗi (stderr) để hiện cho người dùng.
+func runTSAll(timeout time.Duration, args ...string) ([]byte, error) {
+	exe := tailscaleExe()
+	if exe == "" {
+		return nil, os.ErrNotExist
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, exe, args...)
+	platform.ConfigureCmd(cmd)
+	return cmd.CombinedOutput()
+}
+
+// Forget bỏ trạng thái đã nhớ để lần đọc sau hỏi lại Tailscale.
+func (t *tailscale) Forget() {
+	t.mu.Lock()
+	t.statusAt = time.Time{}
+	t.mu.Unlock()
+}
+
 // Status đọc `tailscale status --json` (cache 10 giây).
 func (t *tailscale) Status() TailscaleStatus {
 	t.mu.Lock()
@@ -104,13 +126,19 @@ func (t *tailscale) Status() TailscaleStatus {
 				DNSName      string
 				TailscaleIPs []string
 			}
-			User map[string]struct{ LoginName string }
+			User        map[string]struct{ LoginName string }
+			CertDomains []string
 		}
 		if json.Unmarshal(out, &raw) == nil {
 			st.State = raw.BackendState
 			st.Running = raw.BackendState == "Running"
 			st.DNSName = strings.TrimSuffix(raw.Self.DNSName, ".")
 			st.IPs = raw.Self.TailscaleIPs
+			for _, d := range raw.CertDomains {
+				if d = strings.TrimSuffix(d, "."); d != "" {
+					st.CertDomains = append(st.CertDomains, d)
+				}
+			}
 			for id, u := range raw.User {
 				if id == jsonID(raw.Self.UserID) {
 					st.Login = u.LoginName

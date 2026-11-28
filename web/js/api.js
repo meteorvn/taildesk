@@ -26,7 +26,7 @@ export async function detectEnv() {
     if (r.ok) {
       const j = await r.json();
       if (j.app === 'taildesk') env.pcClient = ['127.0.0.1', 'localhost', '[::1]'].includes(location.hostname);
-      if (j.app === 'taildesk') env.selfHost = { address: location.hostname, port: +location.port || 80, hostId: j.id, name: j.name };
+      if (j.app === 'taildesk') env.selfHost = { address: location.hostname, port: +location.port || (location.protocol === 'https:' ? 443 : 80), hostId: j.id, name: j.name };
     }
   } catch {}
 }
@@ -67,17 +67,20 @@ export async function removeHost(h) {
 }
 
 // ---------- Gọi API của host ----------
-function hostPart(a) { return a.includes(':') && !a.startsWith('[') ? `[${a}]` : a; }
+export function hostPart(a) { return a.includes(':') && !a.startsWith('[') ? `[${a}]` : a; }
+
+// Trang web chạy HTTPS chỉ được gọi HTTPS (trình duyệt chặn http). Máy tính chạy TailDesk từ bản
+// 1.2.4 nhận cả hai trên cùng một cổng. Ứng dụng Android không bị giới hạn này nên vẫn dùng http.
+const secureWeb = () => !env.native && location.protocol === 'https:';
+export const hostBase = h => `${secureWeb() ? 'https' : 'http'}://${hostPart(h.address)}:${h.port || 41990}`;
 
 // Đường tới máy host. Bản web trên NAS thử gọi THẲNG từ trình duyệt trước (giống app Android),
 // vì NAS thường không tự đi được tới địa chỉ Tailscale 100.x; không được thì mới nhờ NAS chuyển tiếp.
-// Trang HTTPS không gọi thẳng http được nên chỉ dùng đường qua NAS.
 const route = {}; // h.id → 'direct' | 'proxy' (đường đã chạy được)
 function routes(h) {
-  const direct = ['direct', `http://${hostPart(h.address)}:${h.port || 41990}`];
+  const direct = ['direct', hostBase(h)];
   if (env.mode !== 'nas') return [direct];
   const proxy = ['proxy', `proxy/${encodeURIComponent(h.id)}`];
-  if (location.protocol !== 'http:') return [proxy];
   return route[h.id] === 'proxy' ? [proxy, direct] : [direct, proxy];
 }
 export const routeOf = h => route[h.id] || '';
@@ -104,7 +107,9 @@ export async function call(h, path, { method = 'GET', body, timeout = 6000 } = {
     }
   }
   delete route[h.id];
-  if (env.mode === 'nas' && location.protocol !== 'http:') last.message += ' Trang đang chạy HTTPS nên phải đi qua NAS: hãy dùng địa chỉ LAN của máy tính, hoặc mở trang bằng http://<IP-NAS>:8080.';
+  if (secureWeb()) last.message += env.mode === 'nas'
+    ? ' Trang đang chạy HTTPS: hãy nhập máy tính bằng tên Tailscale (…ts.net) đã có chứng chỉ, hoặc bằng địa chỉ LAN mà NAS tới được.'
+    : ' Trang đang chạy HTTPS: máy tính kia cần TailDesk 1.2.4 trở lên và nên nhập bằng tên Tailscale (…ts.net).';
   throw last;
 }
 

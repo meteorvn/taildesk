@@ -29,8 +29,9 @@ type Config struct {
 	UDPPort        int       `json:"udpPort"` // toàn bộ luồng media đi qua một cổng UDP này
 	AllowLAN       bool      `json:"allowLan"`
 	AllowTailscale bool      `json:"allowTailscale"`
-	TailscaleAuto  bool      `json:"tailscaleAuto"` // tự cho phép thiết bị cùng tài khoản Tailscale, không cần PIN
-	AllowedLogins  []string  `json:"allowedLogins"` // thêm tài khoản Tailscale khác được phép
+	TailscaleAuto  bool      `json:"tailscaleAuto"`  // tự cho phép thiết bị cùng tài khoản Tailscale, không cần PIN
+	AllowedLogins  []string  `json:"allowedLogins"`  // thêm tài khoản Tailscale khác được phép
+	TailscaleHTTPS bool      `json:"tailscaleHttps"` // xin chứng chỉ HTTPS cho tên máy …ts.net (tên máy sẽ nằm trong sổ chứng chỉ công khai)
 	FFmpegPath     string    `json:"ffmpegPath"`
 	DefaultFPS     int       `json:"defaultFps"`
 	DefaultKbps    int       `json:"defaultKbps"`
