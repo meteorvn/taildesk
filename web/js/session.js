@@ -53,6 +53,7 @@ export class Session extends EventTarget {
     // Kênh điều khiển: có thứ tự, đáng tin cậy (phím/nút không bao giờ bị mất).
     const dc = this.dc = pc.createDataChannel('input', { ordered: true });
     dc.onmessage = e => {
+      if (this.closed) return;
       let k, v;
       try { [k, v] = JSON.parse(e.data); } catch { return; }
       if (k === 'answer' && this._answerWait) { this._answerWait(v); this._answerWait = null; return; }
@@ -167,7 +168,7 @@ export class Session extends EventTarget {
   }
 
   send(arr) {
-    if (this.dc && this.dc.readyState === 'open') this.dc.send(JSON.stringify(arr));
+    if (this.dc && this.dc.readyState === 'open') { this.dc.send(JSON.stringify(arr)); this.sent = (this.sent || 0) + 1; }
   }
 
   async pollStats() {
@@ -214,12 +215,13 @@ export class Session extends EventTarget {
 
   close(reason = '') {
     if (this.closed) return;
+    // Báo máy tính ngắt ngay (gỡ màn hình ảo, tay cầm ảo…) thay vì để máy tính tự phát hiện sau nhiều giây.
+    try { this.send(['release']); this.send(['bye']); } catch {}
     this.closed = true;
     clearInterval(this._statsTimer);
     this.camTrack?.stop(); this.micTrack?.stop();
-    try { this.send(['release']); } catch {}
-    try { this.dc?.close(); } catch {}
-    try { this.pc?.close(); } catch {}
+    const pc = this.pc, dc = this.dc;
+    setTimeout(() => { try { dc?.close(); } catch {} try { pc?.close(); } catch {} }, 150); // để lời báo kịp tới nơi
     this.emit('closed', reason);
   }
 }

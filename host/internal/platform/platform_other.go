@@ -30,6 +30,7 @@ func (*Injector) KeyCode(string, bool)   {}
 func (*Injector) Key(Key, bool)          {}
 func (*Injector) Text(string)            {}
 func (*Injector) ReleaseAll()            {}
+func (*Injector) Close()                 {}
 func (*Injector) Pen(PenEvent) bool      { return false }
 func PenSupported() bool                 { return false }
 func SetClipboard(string) bool           { return false }
@@ -112,9 +113,12 @@ func SetSpeakerMute(bool) (bool, error) { return false, errUnsupported }
 
 type VirtualDisplay struct{ Device string }
 
-func VirtualDisplayAvailable() bool                           { return false }
-func AddVirtualDisplay(w, h, hz int) (*VirtualDisplay, error) { return nil, errUnsupported }
-func (*VirtualDisplay) Remove()                               {}
+func VirtualDisplayAvailable() bool { return false }
+func AddVirtualDisplay(w, h, hz int, logf func(string, ...any)) (*VirtualDisplay, error) {
+	return nil, errUnsupported
+}
+func (*VirtualDisplay) Alive() bool { return false }
+func (*VirtualDisplay) Remove()     {}
 
 type SavedDisplay struct{ Device string }
 

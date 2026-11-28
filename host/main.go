@@ -20,7 +20,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.2.1"
+var Version = "1.2.2"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -37,8 +37,13 @@ type App struct {
 	sessions map[string]*Session
 	encoders []Encoder
 	badAtt   map[string]bool // cách mã hoá đã biết là không chạy trên máy này
-	probing  bool
-	logs     []string
+
+	// Chế độ "chỉ dùng màn hình ảo": cấu hình màn hình thật đã lưu và hẹn giờ bật lại.
+	dispMu    sync.Mutex
+	dispSaved []platform.SavedDisplay
+	dispTimer *time.Timer
+	probing   bool
+	logs      []string
 }
 
 func (a *App) logf(format string, args ...any) {
@@ -87,6 +92,47 @@ func (a *App) ProbeEncoders(force bool) {
 	a.mu.Unlock()
 	a.cfg.Update(func(c *Config) { c.Encoders, c.EncodersFFmpeg = encs, a.ffver })
 	a.logf("Codec dùng được: %v", codecsAvailable(encs))
+}
+
+// disableOtherDisplays tắt mọi màn hình trừ keep, nhớ cấu hình cũ để bật lại.
+func (a *App) disableOtherDisplays(keep string) bool {
+	a.dispMu.Lock()
+	defer a.dispMu.Unlock()
+	if a.dispTimer != nil { // phiên trước vừa ngắt, chưa kịp bật lại → giữ cấu hình gốc đã lưu
+		a.dispTimer.Stop()
+		a.dispTimer = nil
+	}
+	saved := platform.DisableOtherDisplays(keep)
+	if len(saved) == 0 && len(a.dispSaved) == 0 {
+		return false
+	}
+	if len(a.dispSaved) == 0 {
+		a.dispSaved = saved
+	}
+	a.logf("Đã tắt %d màn hình thật, chỉ còn màn hình ảo", len(saved))
+	return true
+}
+
+func (a *App) restoreDisplaysNow() {
+	a.dispMu.Lock()
+	saved := a.dispSaved
+	a.dispSaved, a.dispTimer = nil, nil
+	a.dispMu.Unlock()
+	if len(saved) > 0 {
+		platform.RestoreDisplays(saved)
+		a.logf("Đã bật lại màn hình thật")
+	}
+}
+
+// restoreDisplaysLater bật lại màn hình thật sau 2 giây (Windows thường tự bật khi màn hình ảo bị rút;
+// nếu trong lúc đó có phiên mới cũng chỉ dùng màn hình ảo thì việc bật lại được huỷ).
+func (a *App) restoreDisplaysLater() {
+	a.dispMu.Lock()
+	defer a.dispMu.Unlock()
+	if a.dispTimer != nil {
+		a.dispTimer.Stop()
+	}
+	a.dispTimer = time.AfterFunc(2*time.Second, a.restoreDisplaysNow)
 }
 
 func (a *App) attemptBad(key string) bool {
@@ -254,6 +300,7 @@ func main() {
 		for _, s := range a.Sessions() {
 			s.Close("Máy host đã tắt TailDesk")
 		}
+		a.restoreDisplaysNow() // không để màn hình thật bị tắt khi TailDesk thoát
 		time.Sleep(300 * time.Millisecond)
 		os.Exit(0)
 	}

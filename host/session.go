@@ -44,6 +44,7 @@ type Session struct {
 	monitors   []platform.Monitor
 	mon        platform.Monitor
 	encoder    string
+	inputs     atomic.Int64
 	frames     atomic.Int64
 	bytes      atomic.Int64
 	lastIDR    time.Time
@@ -52,7 +53,7 @@ type Session struct {
 	closeOnce  sync.Once
 	vdisplay   *platform.VirtualDisplay // màn hình phụ ảo của phiên này (rút khi ngắt kết nối)
 	displayMsg string
-	savedDisp  []platform.SavedDisplay // màn hình vật lý đã tắt (chế độ chỉ dùng màn hình ảo)
+	onlyMode   bool // phiên này đã tắt màn hình vật lý (chế độ chỉ dùng màn hình ảo)
 	startOnce  sync.Once
 	opened     chan struct{} // đóng khi kênh điều khiển đã mở
 	videoUp    atomic.Bool   // encoder đã chạy được ít nhất một lần
@@ -77,6 +78,7 @@ type SessionStats struct {
 	Width   int     `json:"width"`
 	Height  int     `json:"height"`
 	Monitor int     `json:"monitor"`
+	Inputs  int64   `json:"inputs"` // số lệnh điều khiển máy tính đã nhận trong phiên (để tìm lỗi nhập liệu)
 }
 
 var errNoCodec = errors.New("không có codec chung giữa máy host và thiết bị này")
@@ -142,6 +144,9 @@ func (a *App) newAPI(codec string) (*webrtc.API, error) {
 	cfg := a.cfg.Get()
 	se.SetIPFilter(func(ip net.IP) bool { return iceIPAllowed(cfg, ip) })
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
+	// Thiết bị mất hẳn (tắt app, mất mạng) → kết thúc phiên sau khoảng 15 giây thay vì 30 giây,
+	// để màn hình ảo, tay cầm ảo… được gỡ sớm.
+	se.SetICETimeouts(5*time.Second, 15*time.Second, time.Second)
 	if a.udpMux != nil {
 		se.SetICEUDPMux(a.udpMux)
 	}
@@ -246,6 +251,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		sess.mu.Unlock()
 		dc.OnOpen(func() { sess.onOpen() })
 		dc.OnMessage(func(m webrtc.DataChannelMessage) { sess.handle(m.Data) })
+		dc.OnClose(func() { sess.Close("Thiết bị đã ngắt kết nối") })
 		if dc.ReadyState() == webrtc.DataChannelStateOpen { // kênh đã mở sẵn → không chờ sự kiện OnOpen
 			go sess.onOpen()
 		}
@@ -396,19 +402,16 @@ func (s *Session) watchdog() {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
-			if s.videoUp.Load() && !s.vpipe.Healthy(4*time.Second) {
-				s.app.logf("Video bị gián đoạn – khởi động lại")
-				if ms, err := platform.ListMonitors(); err == nil {
-					s.mu.Lock()
-					s.monitors = ms
-					if s.settings.Monitor >= len(ms) {
-						s.settings.Monitor = 0
-					}
-					s.mon = ms[s.settings.Monitor]
-					s.mu.Unlock()
-					s.sendMonitors()
+			if !s.videoUp.Load() {
+				continue
+			}
+			changed := s.syncMonitors()
+			if changed || !s.vpipe.Healthy(4*time.Second) {
+				if !changed {
+					s.app.logf("Video bị gián đoạn – khởi động lại")
 				}
 				s.startVideo()
+				s.sendMonitors()
 			}
 		}
 	}
@@ -429,7 +432,7 @@ func (s *Session) statsLoop() {
 			kb := float64(s.bytes.Swap(0)) * 8 / 1000 / dt
 			s.mu.Lock()
 			w, h, _ := targetSize(s.mon, s.settings)
-			s.stats = SessionStats{FPS: math.Round(f), Kbps: math.Round(kb), Encoder: s.encoder, Codec: s.settings.Codec, Width: w, Height: h, Monitor: s.settings.Monitor}
+			s.stats = SessionStats{FPS: math.Round(f), Kbps: math.Round(kb), Encoder: s.encoder, Codec: s.settings.Codec, Width: w, Height: h, Monitor: s.settings.Monitor, Inputs: s.inputs.Load()}
 			st := s.stats
 			s.mu.Unlock()
 			s.send("stats", st)
@@ -569,6 +572,7 @@ func (s *Session) handle(data []byte) {
 		return
 	}
 	kind, _ := a[0].(string)
+	s.inputs.Add(1)
 	arg := func(i int) any {
 		if i < len(a) {
 			return a[i]
@@ -662,6 +666,8 @@ func (s *Session) handle(data []byte) {
 				pads.Remove(int(num(arg(1))))
 			}
 		}
+	case "bye": // thiết bị chủ động ngắt → dọn dẹp ngay, không chờ hết thời gian chờ mạng
+		go s.Close("Thiết bị đã ngắt kết nối")
 	case "hi": // client hỏi lại thông tin phiên (màn hình, codec, encoder)
 		s.sendMonitors()
 	case "ping":
@@ -693,15 +699,13 @@ func (s *Session) Close(reason string) {
 }
 
 func (s *Session) close(reason string) {
+	s.app.logf("Phiên %s kết thúc (%s): đã nhận %d lệnh điều khiển", s.ID, reason, s.inputs.Load())
 	s.send("bye", reason)
 	s.cancel()
-	s.inj.ReleaseAll()
+	s.inj.Close()
 	s.vdisplay.Remove()
-	if saved := s.savedDisp; len(saved) > 0 {
-		go func() { // chờ Windows tự bật lại màn hình vật lý; nếu chưa thì bật lại bằng cấu hình đã lưu
-			time.Sleep(2 * time.Second)
-			platform.RestoreDisplays(saved)
-		}()
+	if s.onlyMode {
+		s.app.restoreDisplaysLater() // bật lại màn hình thật
 	}
 	s.mu.Lock()
 	pads, cam, muted, prev := s.pads, s.cam, s.mutedHost, s.prevMute
@@ -820,8 +824,9 @@ func (s *Session) firstStart() {
 	s.Close(err.Error())
 }
 
-// addVirtualDisplay cắm một màn hình phụ ảo đúng độ phân giải của thiết bị và chuyển phiên sang màn hình đó.
-// Nếu không tạo được thì phiên tiếp tục ở chế độ xem màn hình có sẵn.
+// addVirtualDisplay cắm một màn hình ảo đúng độ phân giải của thiết bị và chuyển phiên sang màn hình đó.
+// only = tắt thêm các màn hình thật. Nếu có bước nào không thành, phiên tiếp tục ở chế độ xem màn hình
+// có sẵn và thiết bị được báo rõ lý do.
 func (s *Session) addVirtualDisplay(only bool) {
 	w, h := s.settings.ClientW&^1, s.settings.ClientH&^1
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
@@ -831,33 +836,98 @@ func (s *Session) addVirtualDisplay(only bool) {
 	if s.settings.FPS > 60 {
 		hz = s.settings.FPS
 	}
-	vd, err := platform.AddVirtualDisplay(w, h, hz)
+	vd, err := platform.AddVirtualDisplay(w, h, hz, s.app.logf)
 	if err != nil {
-		s.app.logf("Màn hình phụ: %v", err)
+		s.app.logf("Màn hình ảo: KHÔNG tạo được – %v", err)
 		s.displayMsg = err.Error()
 		return
 	}
-	s.vdisplay = vd
-	if only { // tắt các màn hình vật lý, chỉ để lại màn hình ảo
-		s.savedDisp = platform.DisableOtherDisplays(vd.Device)
-		time.Sleep(1200 * time.Millisecond)
-		s.app.logf("Đã tắt %d màn hình vật lý trong lúc %s điều khiển", len(s.savedDisp), s.Caller.Name)
-	}
-	ms, err := platform.ListMonitors()
-	if err != nil {
-		return
-	}
-	for i, m := range ms {
-		if m.Device == vd.Device {
-			m.Name = "Màn hình ảo"
-			ms[i] = m
-			s.monitors, s.mon, s.settings.Monitor = ms, m, i
-			s.settings.MaxW, s.settings.MaxH = 0, 0 // truyền đúng độ phân giải của màn hình ảo
-			s.displayMsg = fmt.Sprintf("ok:%d×%d", m.W, m.H)
-			if only {
-				s.displayMsg = fmt.Sprintf("only:%d×%d", m.W, m.H)
+	if only {
+		if !s.app.disableOtherDisplays(vd.Device) {
+			s.app.logf("Màn hình ảo: không tắt được màn hình thật, chuyển sang chế độ màn hình phụ")
+			only = false
+		} else {
+			s.onlyMode = true
+			time.Sleep(1500 * time.Millisecond)
+			if !vd.Alive() { // màn hình ảo biến mất sau khi tắt màn hình thật → bật lại ngay
+				s.app.logf("Màn hình ảo: biến mất sau khi tắt màn hình thật – bật lại màn hình thật")
+				vd.Remove()
+				s.app.restoreDisplaysNow()
+				s.onlyMode = false
+				s.displayMsg = "Màn hình ảo biến mất khi tắt màn hình thật; đã bật lại màn hình thật"
+				return
 			}
-			s.app.logf("Đã thêm màn hình phụ %d×%d cho %s", m.W, m.H, s.Caller.Name)
 		}
 	}
+	ms, err := platform.ListMonitors()
+	idx := -1
+	for i := range ms {
+		if ms[i].Device == vd.Device {
+			ms[i].Name = "Màn hình ảo"
+			idx = i
+		}
+	}
+	if err != nil || idx < 0 {
+		s.app.logf("Màn hình ảo: không còn thấy %s trong danh sách màn hình", vd.Device)
+		vd.Remove()
+		if s.onlyMode {
+			s.app.restoreDisplaysNow()
+			s.onlyMode = false
+		}
+		s.displayMsg = "Màn hình ảo vừa tạo đã biến mất"
+		return
+	}
+	s.vdisplay = vd
+	m := ms[idx]
+	s.monitors, s.mon, s.settings.Monitor = ms, m, idx
+	s.settings.MaxW, s.settings.MaxH = 0, 0 // truyền đúng độ phân giải của màn hình ảo
+	s.displayMsg = fmt.Sprintf("ok:%d×%d", m.W, m.H)
+	if only {
+		s.displayMsg = fmt.Sprintf("only:%d×%d", m.W, m.H)
+	}
+	s.app.logf("Màn hình ảo %d×%d sẵn sàng cho %s (chỉ dùng màn hình ảo: %v)", m.W, m.H, s.Caller.Name, only)
+}
+
+// syncMonitors đối chiếu màn hình phiên đang xem với danh sách màn hình thật của Windows (màn hình có thể
+// bị rút, đổi vị trí, đổi độ phân giải). Trả về true nếu cần khởi động lại bộ mã hoá.
+func (s *Session) syncMonitors() bool {
+	ms, err := platform.ListMonitors()
+	if err != nil || len(ms) == 0 {
+		return false
+	}
+	s.mu.Lock()
+	cur, vd := s.mon, s.vdisplay
+	idx := -1
+	for i := range ms {
+		if vd != nil && ms[i].Device == vd.Device {
+			ms[i].Name = "Màn hình ảo"
+		}
+		if ms[i].Device == cur.Device {
+			idx = i
+		}
+	}
+	lost := idx < 0
+	if lost { // màn hình đang xem không còn → về màn hình chính
+		idx = 0
+		for i := range ms {
+			if ms[i].Primary {
+				idx = i
+			}
+		}
+	}
+	nm := ms[idx]
+	restart := lost || nm.Adapter != cur.Adapter || nm.Output != cur.Output || nm.W != cur.W || nm.H != cur.H
+	notify := restart || nm.X != cur.X || nm.Y != cur.Y || len(ms) != len(s.monitors)
+	s.monitors, s.mon, s.settings.Monitor = ms, nm, idx
+	s.mu.Unlock()
+	if lost {
+		s.app.logf("Màn hình đang xem (%s) không còn – chuyển sang %s", cur.Device, nm.Name)
+		if vd != nil && cur.Device == vd.Device {
+			s.send("mediainfo", map[string]string{"display": "Màn hình ảo đã bị rút khỏi máy tính, đang xem màn hình có sẵn"})
+		}
+	}
+	if notify && !restart {
+		s.sendMonitors()
+	}
+	return restart
 }

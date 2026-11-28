@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.1';
+const VERSION = '1.2.2';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,12 +15,13 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', gamepad: true, displayMode: 'ask',
+  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', gamepad: true, displayMode: 'ask', localZoom: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
 // Chống xé hình: "auto" bật khi bitrate thấp (≤ 10 Mbps)
 const smoothOn = (mode = settings.smooth, kbps = settings.kbps) => mode === 'on' || (mode === 'auto' && kbps <= 10000);
+const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
 const AUDIO_OUT = [['client', '📱 Thiết bị này'], ['host', '🖥️ Máy tính'], ['both', 'Cả hai']];
 
 // Độ phân giải thật của màn hình thiết bị (điểm ảnh vật lý, số chẵn; thiết bị cảm ứng tính theo chiều ngang).
@@ -128,6 +129,7 @@ async function probeCard(h, card) {
     if (i.busy) chips.push(`<span class="chip warn">Đang có người dùng</span>`);
     if (i.codecs?.length) chips.push(`<span class="chip">${i.codecs.map(c => c.toUpperCase()).join(' · ')}</span>`);
     if (i.monitors?.length > 1) chips.push(`<span class="chip">${i.monitors.length} màn hình</span>`);
+    if (i.version && cmpVer(i.version, VERSION) > 0) chips.push(`<span class="chip warn" title="Máy tính đang chạy bản ${esc(i.version)}">Bản ở thiết bị này cũ hơn máy tính (${VERSION} < ${esc(i.version)})</span>`);
     meta.innerHTML = chips.join('');
     if (i.name && i.name !== h.name && !h.customName) { h.name = i.name; card.querySelector('.hc-name').lastChild.textContent = i.name; api.saveHost(h).catch(() => {}); }
   } catch (e) {
@@ -277,7 +279,8 @@ function helpSheet() {
       <li>Bấm “Thêm máy tính”, nhập IP LAN (vd 192.168.1.20) hoặc IP/tên Tailscale của máy.</li>
       <li>Nhập mã 6 số hiện trên máy tính – hoặc đăng nhập Tailscale cùng tài khoản để vào thẳng.</li></ul>
       <h3>Chế độ Touchpad</h3>
-      <ul><li>Kéo 1 ngón: di chuột · Chạm: nhấp trái · Chạm 2 ngón: nhấp phải</li>
+      <ul><li>Kéo 1 ngón: di chuột · Chạm: nhấp trái · Chạm 2 ngón hoặc giữ yên 1 ngón: nhấp phải</li>
+      <li>Nút “Zoom” trên thanh công cụ: chọn chụm/kéo hai ngón tác động lên khung nhìn của thiết bị này hay gửi sang máy tính</li>
       <li>Chạm đúp rồi giữ: kéo thả · Kéo 2 ngón: cuộn · Chụm/mở 2 ngón: phóng to</li>
       <li>Chạm 3 ngón: hiện/ẩn thanh công cụ</li></ul>
       <h3>Chế độ Màn hình cảm ứng</h3>
@@ -330,6 +333,7 @@ async function connect(h) {
     (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => close(b.dataset.v === '1')));
     if (!go) return endSession();
   }
+  if (inf.version && cmpVer(inf.version, VERSION) > 0) toast(`Thiết bị này đang dùng bản ${VERSION}, máy tính là bản ${inf.version}. Hãy cập nhật để có đủ tính năng mới.`, 5000);
   if (!inf.codecs?.length) return endSession('Máy host chưa sẵn sàng bộ mã hoá video. Mở TailDesk trên máy tính để kiểm tra.');
 
   // Xem màn hình có sẵn của PC, hay thêm một màn hình phụ ảo đúng độ phân giải của thiết bị này?
@@ -473,6 +477,7 @@ function renderStats() {
     `Giải mã ${f(c.decodeMs, 1)} ms${c.hw ? ' (phần cứng)' : c.hw === false ? ' (phần mềm)' : ''} · đệm ${f(c.jitterMs, 1)} ms`,
     `Độ trễ ước tính ≈ ${f(c.latencyMs)} ms`,
     `Host: ${hs.encoder || hello?.encoder || '?'} · ${f(hs.fps)} fps`,
+    `Điều khiển: ${session.dc?.readyState === 'open' ? 'kênh mở' : 'KÊNH CHƯA MỞ'} · đã gửi ${session.sent || 0} lệnh · máy tính nhận ${hs.inputs ?? '?'}`,
   ].join('\n');
 }
 function toggleStats() { settings.showStats = !settings.showStats; saveSettings(); $('#tbStats').classList.toggle('on', settings.showStats); renderStats(); }
@@ -580,6 +585,16 @@ $('#tbMode').onclick = () => {
   input?.setMode(settings.touchMode);
   $('#tbMode span').textContent = settings.touchMode === 'touchpad' ? 'Touchpad' : 'Cảm ứng';
 };
+function updateZoomMode() {
+  const on = settings.localZoom !== false;
+  $('#tbZoomMode').classList.toggle('on', on);
+  $('#tbZoomMode span').textContent = on ? 'Zoom: máy này' : 'Zoom: máy tính';
+}
+$('#tbZoomMode').onclick = () => {
+  settings.localZoom = settings.localZoom === false; saveSettings(); updateZoomMode();
+  input?.showHint(settings.localZoom ? 'Chụm/kéo hai ngón: phóng to và dời khung nhìn trên thiết bị này' : 'Chụm/kéo hai ngón: phóng to và cuộn trên máy tính', 2200);
+};
+updateZoomMode();
 $('#tbQuality').onclick = () => qualitySheet();
 
 // ---------- Camera / micro của thiết bị → camera ảo / micro ảo trên máy tính ----------

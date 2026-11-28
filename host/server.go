@@ -219,6 +219,11 @@ func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
 	if len(a.Encoders()) == 0 {
 		a.ProbeEncoders(false)
 	}
+	// Ngắt phiên cũ TRƯỚC khi tạo phiên mới: màn hình ảo/tay cầm ảo của phiên cũ được gỡ xong
+	// rồi phiên mới mới tạo cái của mình (tránh hai phiên giẫm lên nhau).
+	for _, old := range a.Sessions() {
+		old.Close("Một thiết bị khác vừa kết nối")
+	}
 	sess, answer, err := a.StartSession(*caller, req.Offer, req.Settings)
 	if err != nil {
 		a.logf("Không tạo được phiên cho %s: %v", caller.Name, err)

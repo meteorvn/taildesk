@@ -4,6 +4,7 @@ package platform
 
 import (
 	"sync"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 )
@@ -60,11 +61,15 @@ const sizeofInput = 40
 
 // Injector đưa thao tác chuột/phím/bút vào Windows và nhớ phím đang giữ để nhả khi ngắt kết nối.
 type Injector struct {
-	mu      sync.Mutex
-	keys    map[Key]bool
-	buttons map[int]bool
-	pen     uintptr
-	penDown bool
+	mu       sync.Mutex
+	keys     map[Key]bool
+	buttons  map[int]bool
+	pen      uintptr
+	penDown  bool            // đầu bút đang chạm
+	penRange bool            // bút đang trong vùng nhận (lơ lửng hoặc chạm)
+	penLast  pointerTypeInfo // trạng thái gửi gần nhất, để gửi lại khi bút đứng yên
+	penAt    time.Time
+	closed   bool
 }
 
 func NewInjector() *Injector {
@@ -204,7 +209,7 @@ func (in *Injector) ReleaseAll() {
 	btns := in.buttons
 	in.keys = map[Key]bool{}
 	in.buttons = map[int]bool{}
-	penDown := in.penDown
+	penDown := in.penDown || in.penRange
 	in.mu.Unlock()
 	for k := range keys {
 		in.Key(k, false)
@@ -293,12 +298,16 @@ func (in *Injector) Pen(e PenEvent) bool {
 	}
 	in.mu.Lock()
 	defer in.mu.Unlock()
+	if in.closed {
+		return false
+	}
 	if in.pen == 0 {
 		h, _, _ := procCreateSyntheticPointerDevice.Call(ptPen, 1, 1 /*POINTER_FEEDBACK_DEFAULT*/)
 		if h == 0 {
 			return false
 		}
 		in.pen = h
+		go in.penRefresh()
 	}
 	var pti pointerTypeInfo
 	pti.Type = ptPen
@@ -321,44 +330,78 @@ func (in *Injector) Pen(e PenEvent) bool {
 		pti.Pen.PenFlags |= penFlagBarrel
 	}
 	if e.Eraser {
-		pti.Pen.PenFlags |= penFlagEraser | penFlagInverted
+		pti.Pen.PenFlags |= penFlagEraser
 	}
 
+	// Trạng thái bút theo đúng quy ước của Windows:
+	// lơ lửng = INRANGE; chạm = INRANGE+INCONTACT; nhấc = UP; rời vùng nhận = không còn INRANGE.
 	switch e.Phase {
 	case "down":
-		pi.PointerFlags = pfInRange | pfInContact | pfFirstButton | pfDown
-		pi.ButtonChangeType = changeFirstDown
-		in.penDown = true
+		pi.PointerFlags = pfInRange | pfInContact | pfDown
+		in.penDown, in.penRange = true, true
 	case "move":
 		if in.penDown {
-			pi.PointerFlags = pfInRange | pfInContact | pfFirstButton | pfUpdate
+			pi.PointerFlags = pfInRange | pfInContact | pfUpdate
 		} else {
 			pi.PointerFlags = pfInRange | pfUpdate
+			pti.Pen.Pressure = 0
 		}
+		in.penRange = true
 	case "up":
-		pi.PointerFlags = pfInRange | pfUp
-		pi.ButtonChangeType = changeFirstUp
+		pi.PointerFlags = pfUp
 		pti.Pen.Pressure = 0
-		in.penDown = false
+		in.penDown, in.penRange = false, false
 	case "leave":
 		if in.penDown {
-			pi.PointerFlags = pfInRange | pfUp
-			pi.ButtonChangeType = changeFirstUp
+			pi.PointerFlags = pfUp
 			procInjectSyntheticPointerInput.Call(in.pen, uintptr(unsafe.Pointer(&pti)), 1)
-			in.penDown = false
 		}
 		pi.PointerFlags = pfUpdate
-		pi.ButtonChangeType = 0
+		pti.Pen.Pressure = 0
+		in.penDown, in.penRange = false, false
 	default: // hover
 		pi.PointerFlags = pfInRange | pfUpdate
 		pti.Pen.Pressure = 0
-	}
-	if e.Barrel && in.penDown {
-		pi.PointerFlags |= pfSecondButton
+		in.penDown, in.penRange = false, true
 	}
 	r, _, _ := procInjectSyntheticPointerInput.Call(in.pen, uintptr(unsafe.Pointer(&pti)), 1)
-	_ = pfNew
+	in.penLast, in.penAt = pti, time.Now()
 	return r != 0
+}
+
+// penRefresh gửi lại trạng thái bút mỗi 50 ms khi bút đứng yên. Trình duyệt không gửi sự kiện khi bút
+// không di chuyển, còn Windows coi bút đã rời đi nếu quá lâu không nhận được cập nhật.
+func (in *Injector) penRefresh() {
+	t := time.NewTicker(50 * time.Millisecond)
+	defer t.Stop()
+	for range t.C {
+		in.mu.Lock()
+		if in.closed {
+			in.mu.Unlock()
+			return
+		}
+		if in.penRange && time.Since(in.penAt) >= 45*time.Millisecond {
+			pti := in.penLast
+			pti.Pen.PointerInfo.PointerFlags = pfInRange | pfUpdate
+			if in.penDown {
+				pti.Pen.PointerInfo.PointerFlags |= pfInContact
+			}
+			procInjectSyntheticPointerInput.Call(in.pen, uintptr(unsafe.Pointer(&pti)), 1)
+		}
+		in.mu.Unlock()
+	}
+}
+
+// Close nhả mọi thứ đang giữ và gỡ bút ảo. Gọi khi phiên kết thúc.
+func (in *Injector) Close() {
+	in.ReleaseAll()
+	in.mu.Lock()
+	defer in.mu.Unlock()
+	in.closed = true
+	if in.pen != 0 && procDestroySyntheticPointerDevice.Find() == nil {
+		procDestroySyntheticPointerDevice.Call(in.pen)
+		in.pen = 0
+	}
 }
 
 func clamp(v, lo, hi int) int {

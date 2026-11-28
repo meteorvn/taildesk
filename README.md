@@ -139,6 +139,8 @@ scripts/         Script đóng gói
 ## Giới hạn hiện tại
 - Màn hình bảo mật của Windows (hộp UAC, màn hình khoá, Ctrl+Alt+Del) hiện màu đen vì TailDesk chạy trong phiên người dùng. Hãy dùng nút "Task Mgr" thay cho Ctrl+Alt+Del.
 - Chưa hỗ trợ truyền file.
+- Khi gặp lỗi nhập liệu: bật “Thông số” trên thanh công cụ. Dòng “Điều khiển” cho biết kênh điều khiển có mở không, thiết bị đã gửi bao nhiêu lệnh và máy tính đã nhận bao nhiêu.
+- Màn hình ảo: mọi bước (cắm, Windows nhận, ổn định, bị rút) đều ghi trong Nhật ký hoạt động của máy tính với dòng bắt đầu bằng “Màn hình ảo:”.
 - Camera ảo dùng chuẩn DirectShow: Zoom, Chrome/Edge (Meet), Discord và OBS đều thấy. Riêng ứng dụng Camera và Teams bản mới của Windows 11 có thể không thấy.
 - Chế độ "âm thanh chỉ phát trên thiết bị" tắt tiếng loa máy tính. Trên một số máy, khi loa bị tắt tiếng, Windows cũng không cho thu âm thanh để truyền đi. Nếu gặp trường hợp này, hãy chọn "Cả hai".
 - Trình duyệt chưa giải mã được video 4:4:4 qua WebRTC, nên hình luôn ở dạng 4:2:0. Để chữ nhỏ sắc nét, hãy dùng chế độ Đồ hoạ với bitrate cao.

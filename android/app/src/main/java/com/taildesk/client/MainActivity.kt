@@ -159,8 +159,15 @@ class MainActivity : ComponentActivity() {
             }
         })
 
+        // Sau khi cập nhật ứng dụng: xoá bộ nhớ đệm của WebView để chắc chắn dùng giao diện của bản mới.
+        val ver = BuildConfigCompat.versionName(this)
+        val prefs = getSharedPreferences("taildesk", Context.MODE_PRIVATE)
+        if (prefs.getString("uiVersion", "") != ver) {
+            web.clearCache(true)
+            prefs.edit().putString("uiVersion", ver).apply()
+        }
         if (savedInstanceState != null) web.restoreState(savedInstanceState)
-        else web.loadUrl("https://appassets.androidplatform.net/web/index.html")
+        else web.loadUrl("https://appassets.androidplatform.net/web/index.html?v=$ver")
     }
 
     override fun onSaveInstanceState(outState: Bundle) {

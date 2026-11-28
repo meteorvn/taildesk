@@ -27,6 +27,7 @@ var (
 	procSetProcessDpiAwarenessContext = user32.NewProc("SetProcessDpiAwarenessContext")
 	procCreateSyntheticPointerDevice  = user32.NewProc("CreateSyntheticPointerDevice")
 	procInjectSyntheticPointerInput   = user32.NewProc("InjectSyntheticPointerInput")
+	procDestroySyntheticPointerDevice = user32.NewProc("DestroySyntheticPointerDevice")
 	procOpenClipboard                 = user32.NewProc("OpenClipboard")
 	procCloseClipboard                = user32.NewProc("CloseClipboard")
 	procEmptyClipboard                = user32.NewProc("EmptyClipboard")

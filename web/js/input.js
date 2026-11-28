@@ -39,8 +39,10 @@ export class InputController {
     this.pendingMove = null;
     this.pendingRel = [0, 0];
     this._lastFlush = 0;
-    // Chrome/Edge (trang bảo mật): nhận chuyển động chuột ngay khi xảy ra, không gom theo khung hình.
-    this.rawMouse = 'onpointerrawupdate' in window;
+    // Chrome/Edge trên trang bảo mật có sự kiện pointerrawupdate (chuyển động chuột tức thì, không gom theo
+    // khung hình). Trang http thường thì không có. Không đoán trước: lúc nào sự kiện này thật sự tới thì mới
+    // bỏ qua pointermove tương ứng.
+    this.rawAt = -1e9;
     this.wheelAcc = { x: 0, y: 0 };
     this.lastInputType = settings.isTouch ? 'touch' : 'mouse';
     this.bottomInset = 0;          // phần màn hình bị bàn phím ảo + thanh phím che
@@ -211,7 +213,7 @@ export class InputController {
     const st = this.stage, on = (el, ev, fn, opt) => { el.addEventListener(ev, fn, opt); (this._h[ev] ||= []).push([el, fn, opt]); };
     on(st, 'pointerdown', e => this.pointerDown(e));
     on(st, 'pointermove', e => this.pointerMove(e));
-    if (this.rawMouse) on(st, 'pointerrawupdate', e => { if (e.pointerType === 'mouse') this.mouseMove(e); });
+    on(st, 'pointerrawupdate', e => { if (e.pointerType === 'mouse') { this.rawAt = now(); this.mouseMove(e); } });
     on(st, 'pointerup', e => this.pointerUp(e));
     on(st, 'pointercancel', e => this.pointerUp(e, true));
     on(st, 'pointerleave', e => { if (e.pointerType === 'pen') this.pen('leave', e); });
@@ -259,7 +261,7 @@ export class InputController {
     if (e.pointerType === 'pen') return this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover');
     if (e.pointerType === 'touch') return this.touchMove(e);
     this.setInputType('mouse');
-    if (this.rawMouse) return; // đã xử lý ở pointerrawupdate
+    if (now() - this.rawAt < 250) return; // vừa xử lý ở pointerrawupdate
     if (this.locked) {
       let dx = 0, dy = 0;
       for (const c of e.getCoalescedEvents?.() || [e]) { dx += c.movementX; dy += c.movementY; }
@@ -335,6 +337,14 @@ export class InputController {
         this.g.dragging = true; this.button(0, true); this.showHint('Kéo thả');
         clearTimeout(this.tapT);
         this.lastTap.cancelled = true;
+      } else {
+        // Touchpad: giữ yên một ngón 0,55 giây = chuột phải tại vị trí con trỏ (như giữ lâu trên điện thoại)
+        this.longT = setTimeout(() => {
+          if (!t.moved && this.touches.size === 1 && this.g && !this.g.dragging) {
+            this.click(2); navigator.vibrate?.(15); this.showHint('Chuột phải');
+            this.g.done = true;
+          }
+        }, 550);
       }
     } else {
       clearTimeout(this.longT);
@@ -360,6 +370,7 @@ export class InputController {
     if (n === 1 && this.g && !this.g.done && this.g.maxN === 1) {
       if (this.mode === 'touchpad') {
         if (!t.moved && !this.g.dragging) return;
+        clearTimeout(this.longT);
         const dt = Math.max(now() - t.lt, 1);
         const speed = Math.hypot(dx, dy) / dt; // px/ms
         const accel = 1 + Math.min(speed, 2.5) * 0.7;
@@ -392,15 +403,20 @@ export class InputController {
       const d = Math.hypot(a.x - b.x, a.y - b.y);
       const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const g = this.g2;
+      // "Zoom tại máy này" bật: chụm = phóng to khung nhìn, kéo hai ngón = dời khung nhìn (khi đang phóng to).
+      // Tắt: chụm và kéo hai ngón được gửi sang máy tính (Ctrl + lăn chuột, cuộn), khung nhìn giữ nguyên.
+      const local = this.settings.localZoom !== false;
+      const zoomKind = local ? 'pinch' : 'hostzoom';
       if (!g.kind) {
-        if (Math.abs(d - g.d0) > g.d0 * 0.12 + 8) g.kind = 'pinch';
-        else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) g.kind = this.zoom > 1.01 && !this.settings.scrollWhenZoomed ? 'pan' : 'scroll';
+        if (Math.abs(d - g.d0) > g.d0 * 0.12 + 8) g.kind = zoomKind;
+        else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) g.kind = local && this.zoom > 1.01 ? 'pan' : 'scroll';
         else return;
+        g.dz = d;
         if (this.g) this.g.done = true;
       }
-      if (g.kind !== 'pinch' && Math.abs(d - g.d0) > g.d0 * 0.3 + 14) {
+      if (g.kind !== zoomKind && Math.abs(d - g.d0) > g.d0 * 0.3 + 14) {
         // Ngón tay vừa cuộn vừa chụm: chuyển sang thu phóng
-        Object.assign(g, { kind: 'pinch', d0: d, m0: m, z0: this.zoom, tx0: this.tx, ty0: this.ty });
+        Object.assign(g, { kind: zoomKind, d0: d, dz: d, m0: m, z0: this.zoom, tx0: this.tx, ty0: this.ty });
       }
       const sr = this.stage.getBoundingClientRect();
       if (g.kind === 'pinch') {
@@ -409,6 +425,15 @@ export class InputController {
         this.zoom = z; this.tx = m.x - sr.left - cx * z; this.ty = m.y - sr.top - cy * z;
         this.applyView();
         this.showHint(`Thu phóng ${z.toFixed(1)}×`, 600);
+      } else if (g.kind === 'hostzoom') {
+        // Mỗi 12% thay đổi khoảng cách hai ngón = một nấc Ctrl + lăn chuột trên máy tính
+        const steps = Math.trunc(Math.log(d / g.dz) / Math.log(1.12));
+        if (steps) {
+          g.dz *= Math.pow(1.12, steps);
+          this.flush();
+          this.send(['k', 'ControlLeft', 1]); this.send(['w', 0, -120 * steps]); this.send(['k', 'ControlLeft', 0]);
+          this.showHint(steps > 0 ? 'Phóng to trên máy tính' : 'Thu nhỏ trên máy tính', 600);
+        }
       } else if (g.kind === 'pan') {
         this.tx += m.x - g.last.x; this.ty += m.y - g.last.y; this.applyView();
       } else {
