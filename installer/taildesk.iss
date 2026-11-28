@@ -14,7 +14,7 @@
 #define FwRemote     "LocalSubnet,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,100.64.0.0/10,fd7a:115c:a1e0::/48"
 ; FFmpeg ≥ 8.0 (cần ddagrab + RTP cho AV1). Thử lần lượt: nhánh phát hành mới → master.
 #define FFBase       "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/"
-#define FFmpegUrls   "ffmpeg-n9.0-latest-win64-gpl-9.0.zip|ffmpeg-n8.1-latest-win64-gpl-8.1.zip|ffmpeg-n8.0-latest-win64-gpl-8.0.zip|ffmpeg-master-latest-win64-gpl.zip"
+#define FFmpegUrls   "ffmpeg-n8.1-latest-win64-gpl-8.1.zip|ffmpeg-n9.0-latest-win64-gpl-9.0.zip|ffmpeg-n8.0-latest-win64-gpl-8.0.zip|ffmpeg-master-latest-win64-gpl.zip"
 #define TailscaleUrl "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
 
 [Setup]
@@ -267,8 +267,8 @@ begin
   Netsh := ExpandConstant('{sys}\netsh.exe');
   App := ExpandConstant('{app}\{#AppExe}');
   RunHidden(Netsh, 'advfirewall firewall delete rule name="{#FwRule}"');
-  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=TCP localport=47990 remoteip={#FwRemote} profile=any enable=yes');
-  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=UDP localport=47998 remoteip={#FwRemote} profile=any enable=yes');
+  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=TCP localport=41990 remoteip={#FwRemote} profile=any enable=yes');
+  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=UDP localport=41998 remoteip={#FwRemote} profile=any enable=yes');
 end;
 
 procedure SetupAutostart;

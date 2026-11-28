@@ -119,7 +119,11 @@ func probeEncoders(ff string, logf func(string, ...any)) []Encoder {
 				mu.Unlock()
 				logf("Encoder %s: dùng được", e.Name)
 			} else {
-				logf("Encoder %s: không dùng được (%s)", e.Name, firstLine(string(out)))
+				msg := firstLine(string(out))
+				logf("Encoder %s: không dùng được (%s)", e.Name, msg)
+				if strings.Contains(msg, "nvenc API version") {
+					logf("→ Driver NVIDIA quá cũ so với FFmpeg. Hãy cập nhật driver NVIDIA (GeForce Experience / NVIDIA App) rồi bấm \"Dò lại\" trong TailDesk.")
+				}
 			}
 		}(e)
 	}

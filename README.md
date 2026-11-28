@@ -43,9 +43,9 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 
 ```
  Android / Chromebook / Trình duyệt                       Máy Windows (TailDesk Host)
- ┌───────────────────────────┐   HTTP :47990 (bắt tay)   ┌──────────────────────────────┐
+ ┌───────────────────────────┐   HTTP :41990 (bắt tay)   ┌──────────────────────────────┐
  │ Giao diện web (chung)     │ ────────────────────────▶ │ Go + Pion WebRTC             │
- │  - giải mã video phần cứng│ ◀──── WebRTC UDP :47998 ─ │  FFmpeg: ddagrab → NVENC/QSV/ │
+ │  - giải mã video phần cứng│ ◀──── WebRTC UDP :41998 ─ │  FFmpeg: ddagrab → NVENC/QSV/ │
  │  - DataChannel điều khiển │ ────── chuột/phím/bút ──▶ │          AMF → RTP           │
  └───────────────────────────┘                           │  WASAPI → Opus               │
             ▲                                            │  SendInput / Windows Ink     │
@@ -63,7 +63,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 1. Chạy `TailDesk-Setup-x.y.z.exe`. Bộ cài sẽ:
    - tải FFmpeg (bộ mã hoá video, khoảng 160 MB). Bản *offline* đã có sẵn FFmpeg. Khi nâng cấp, FFmpeg đã có được giữ lại;
    - tuỳ chọn cài Tailscale (qua winget, hoặc tải MSI chính thức);
-   - mở tường lửa cho cổng 47990/TCP và 47998/UDP, **chỉ cho LAN và Tailscale**;
+   - mở tường lửa cho cổng 41990/TCP và 41998/UDP, **chỉ cho LAN và Tailscale**;
    - đăng ký TailDesk tự chạy khi đăng nhập Windows, với quyền cao để điều khiển được cả các cửa sổ cần quyền Admin.
 2. Biểu tượng TailDesk hiện ở góc phải thanh Taskbar. Bấm vào biểu tượng để mở bảng điều khiển. Bảng điều khiển có mã ghép nối, địa chỉ LAN/Tailscale, thiết bị đang kết nối, danh sách thiết bị tin cậy và các cài đặt.
 3. Gỡ cài đặt như ứng dụng thường: **Settings → Apps → TailDesk → Uninstall**. Bộ gỡ dừng TailDesk, xoá tác vụ tự chạy và quy tắc tường lửa, rồi hỏi có xoá cài đặt hay không.

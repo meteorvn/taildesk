@@ -57,7 +57,7 @@ jobs:
 
       - name: Tải FFmpeg cho bản offline
         run: |
-          $names = "ffmpeg-n9.0-latest-win64-gpl-9.0.zip","ffmpeg-n8.1-latest-win64-gpl-8.1.zip","ffmpeg-master-latest-win64-gpl.zip"
+          $names = "ffmpeg-n8.1-latest-win64-gpl-8.1.zip","ffmpeg-n9.0-latest-win64-gpl-9.0.zip","ffmpeg-master-latest-win64-gpl.zip"
           foreach ($n in $names) {
             try { Invoke-WebRequest "https://github.com/BtbN/FFmpeg-Builds/releases/download/latest/$n" -OutFile ff.zip; break } catch { Write-Host "Không có $n" }
           }
@@ -75,7 +75,7 @@ jobs:
           Copy-Item -Recurse web dist\host\web
           $p = Start-Process dist\host\taildesk.exe -ArgumentList "--notray" -PassThru
           Start-Sleep 8
-          $i = Invoke-RestMethod http://127.0.0.1:47990/api/info
+          $i = Invoke-RestMethod http://127.0.0.1:41990/api/info
           Write-Host "::notice title=Host smoke test::$($i | ConvertTo-Json -Compress)"
           if ($i.app -ne "taildesk") { Write-Host "::warning title=Host smoke test::Host không phản hồi"; throw "Host không phản hồi" }
           Get-Content "$env:APPDATA\TailDesk\taildesk.log" -ErrorAction SilentlyContinue | Select-Object -Last 15 | ForEach-Object { Write-Host "::notice title=Host log::$_" }

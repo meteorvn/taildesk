@@ -130,7 +130,7 @@ func main() {
 
 	st := &store{path: filepath.Join(dataDir, "hosts.json")}
 	st.load()
-	// Thêm sẵn máy host từ biến môi trường: DEFAULT_HOSTS="Máy chính=192.168.1.20:47990,Laptop=100.101.102.103"
+	// Thêm sẵn máy host từ biến môi trường: DEFAULT_HOSTS="Máy chính=192.168.1.20:41990,Laptop=100.101.102.103"
 	if seeds := os.Getenv("DEFAULT_HOSTS"); seeds != "" && len(st.Hosts) == 0 {
 		for _, item := range strings.Split(seeds, ",") {
 			name, addr, ok := strings.Cut(strings.TrimSpace(item), "=")
@@ -138,7 +138,7 @@ func main() {
 				addr, name = name, ""
 			}
 			host, p, err := net.SplitHostPort(addr)
-			pn := 47990
+			pn := 41990
 			if err != nil {
 				host = addr
 			} else if v, e := net.LookupPort("tcp", p); e == nil {
@@ -174,7 +174,7 @@ func main() {
 			return
 		}
 		if h.Port <= 0 || h.Port > 65535 {
-			h.Port = 47990
+			h.Port = 41990
 		}
 		if len(h.Name) > 80 {
 			h.Name = h.Name[:80]

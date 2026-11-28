@@ -44,7 +44,7 @@ export async function listHosts() {
 }
 
 export async function saveHost(h) {
-  h = { ...h, port: +h.port || 47990, address: h.address.trim() };
+  h = { ...h, port: +h.port || 41990, address: h.address.trim() };
   if (env.mode === 'nas') {
     const r = await fetch('nas/api/hosts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(h) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Không lưu được');
@@ -68,7 +68,7 @@ function hostPart(a) { return a.includes(':') && !a.startsWith('[') ? `[${a}]` :
 
 export function baseURL(h) {
   if (env.mode === 'nas') return `proxy/${encodeURIComponent(h.id)}`;
-  return `http://${hostPart(h.address)}:${h.port || 47990}`;
+  return `http://${hostPart(h.address)}:${h.port || 41990}`;
 }
 
 const tokKey = h => 'td.tok.' + (LS.get('td.hid.' + h.id, '') || h.id);

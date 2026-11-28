@@ -60,7 +60,7 @@ func configDir() string {
 func defaultConfig() Config {
 	name, _ := os.Hostname()
 	return Config{
-		HostID: randomHex(8), Name: name, Port: 47990, UDPPort: 47998,
+		HostID: randomHex(8), Name: name, Port: 41990, UDPPort: 41998,
 		AllowLAN: true, AllowTailscale: true, TailscaleAuto: true,
 		DefaultFPS: 60, DefaultKbps: 30000, DefaultMode: "gaming", Audio: true,
 	}
@@ -76,11 +76,12 @@ func LoadConfig() *ConfigStore {
 	if s.c.HostID == "" {
 		s.c.HostID = randomHex(8)
 	}
-	if s.c.Port == 0 {
-		s.c.Port = 47990
+	// Cổng cũ 47990/47998 trùng với Sunshine/Moonlight → tự chuyển sang cổng mới.
+	if s.c.Port == 0 || s.c.Port == 47990 {
+		s.c.Port = 41990
 	}
-	if s.c.UDPPort == 0 {
-		s.c.UDPPort = 47998
+	if s.c.UDPPort == 0 || s.c.UDPPort == 47998 {
+		s.c.UDPPort = 41998
 	}
 	s.saveLocked()
 	return s

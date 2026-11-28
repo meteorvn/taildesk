@@ -190,7 +190,7 @@ func main() {
 		a.logf("TailDesk %s đang chạy: cổng %d (HTTP) và %d (UDP)", Version, c.Port, c.UDPPort)
 		if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			a.logf("Lỗi máy chủ: %v", err)
-			platform.MessageBox("TailDesk", fmt.Sprintf("Không mở được cổng %d. Có thể một chương trình khác đang dùng cổng này.\n\n%v", c.Port, err))
+			platform.MessageBox("TailDesk", fmt.Sprintf("Không mở được cổng %d vì một chương trình khác đang dùng cổng này.\n\nHãy tắt chương trình đó, hoặc đổi \"port\" trong file:\n%s\n\n%v", c.Port, filepath.Join(configDir(), "config.json"), err))
 			os.Exit(1)
 		}
 	}()

@@ -85,7 +85,7 @@ async function renderHome() {
         <div class="pc-icon">${PC_ICON}</div>
         <div style="min-width:0">
           <div class="hc-name"><span class="dot" data-dot></span>${esc(h.name || h.address)}</div>
-          <div class="hc-addr">${esc(h.address)}:${h.port || 47990}</div>
+          <div class="hc-addr">${esc(h.address)}:${h.port || 41990}</div>
         </div>
       </div>
       <div class="hc-meta" data-meta><span class="chip">Đang kiểm tra…</span></div>
@@ -124,7 +124,7 @@ async function probeCard(h, card) {
 
 async function hostMenu(h) {
   const act = await openSheet(`
-    <h2>${esc(h.name || h.address)}</h2><p class="sub">${esc(h.address)}:${h.port || 47990}</p>
+    <h2>${esc(h.name || h.address)}</h2><p class="sub">${esc(h.address)}:${h.port || 41990}</p>
     <div class="menu-list">
       <button data-v="edit">✏️ Sửa tên / địa chỉ</button>
       <button data-v="pair">🔑 Ghép nối lại bằng mã PIN</button>
@@ -147,7 +147,7 @@ async function editHost(h = {}) {
         <div class="hint">Trong nhà: dùng IP mạng LAN. Ở ngoài: dùng IP 100.x.x.x hoặc tên máy Tailscale (cần bật Tailscale trên thiết bị này).</div></div>
       <div class="row2">
         <div class="field"><label>Tên hiển thị (tuỳ chọn)</label><input type="text" name="name" value="${esc(h.customName ? h.name : '')}" placeholder="Tự lấy từ máy"></div>
-        <div class="field"><label>Cổng</label><input type="number" name="port" value="${h.port || 47990}" min="1" max="65535"></div>
+        <div class="field"><label>Cổng</label><input type="number" name="port" value="${h.port || 41990}" min="1" max="65535"></div>
       </div>
       <div id="formErr"></div>
       <div class="sheet-actions"><button type="button" class="btn ghost" data-cancel>Huỷ</button><button class="btn" type="submit">Lưu</button></div>
@@ -156,7 +156,7 @@ async function editHost(h = {}) {
     sh.querySelector('#hostForm').onsubmit = async e => {
       e.preventDefault();
       const f = new FormData(e.target);
-      const nh = { ...h, address: f.get('address').trim(), port: +f.get('port') || 47990 };
+      const nh = { ...h, address: f.get('address').trim(), port: +f.get('port') || 41990 };
       const nm = f.get('name').trim();
       if (nm) { nh.name = nm; nh.customName = true; } else { nh.customName = false; }
       const btn = e.target.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Đang kiểm tra…';
@@ -281,7 +281,7 @@ function showView(name) {
 async function connect(h) {
   if (session) return;
   showView('stream');
-  setConn(`Đang kết nối tới ${h.name || h.address}…`, `${h.address}:${h.port || 47990}`);
+  setConn(`Đang kết nối tới ${h.name || h.address}…`, `${h.address}:${h.port || 41990}`);
   if (settings.autoFullscreen) enterFullscreen();
   let inf;
   try { inf = await api.info(h); }
@@ -348,7 +348,7 @@ async function connect(h) {
     const res = await session.start(video);
     setConn(`Đang kết nối tới ${inf.name}…`, `Codec ${res.codec.toUpperCase()} · đang chờ hình đầu tiên`);
     video.addEventListener('playing', () => setConn('', '', false), { once: true });
-    setTimeout(() => { if (session && !session.closed && session.pc?.connectionState !== 'connected') session.close('Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 47998 trên máy host.'); }, 15000);
+    setTimeout(() => { if (session && !session.closed && session.pc?.connectionState !== 'connected') session.close('Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 41998 trên máy host.'); }, 15000);
   } catch (e) {
     endSession(e.status === 415 ? 'Thiết bị này và máy tính không có codec chung. Thử chọn H.264 trong Cài đặt.' : e.message);
   }
@@ -546,7 +546,7 @@ $('#tbStats').classList.toggle('on', settings.showStats);
   if (q.get('add')) {
     const [addr, port] = q.get('add').split(/:(?=\d+$)/);
     history.replaceState(null, '', location.pathname);
-    editHost({ address: addr, port: +port || 47990, name: q.get('name') || '' });
+    editHost({ address: addr, port: +port || 41990, name: q.get('name') || '' });
   }
   if ('serviceWorker' in navigator && isSecureContext && !api.env.native) navigator.serviceWorker.register('sw.js').catch(() => {});
 })();
