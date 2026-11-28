@@ -41,6 +41,15 @@ export class Session extends EventTarget {
     const pc = this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
     const vt = pc.addTransceiver('video', { direction: 'recvonly' });
     if (this.settings.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
+    // Đường gửi camera và micro được mở sẵn (chưa gửi gì). Khi bật chỉ cần gắn nguồn vào,
+    // không phải thương lượng lại với máy tính giữa phiên.
+    const vp8 = () => { const c = RTCRtpSender.getCapabilities('video').codecs; return [...c.filter(x => /vp8/i.test(x.mimeType)), ...c.filter(x => /rtx/i.test(x.mimeType))]; };
+    try {
+      const ct = pc.addTransceiver('video', { direction: 'sendonly' });
+      try { ct.setCodecPreferences(vp8()); } catch {}
+      this.camSender = ct.sender;
+      this.micSender = pc.addTransceiver('audio', { direction: 'sendonly' }).sender;
+    } catch {}
     // Kênh điều khiển: có thứ tự, đáng tin cậy (phím/nút không bao giờ bị mất).
     const dc = this.dc = pc.createDataChannel('input', { ordered: true });
     dc.onmessage = e => {
@@ -79,6 +88,7 @@ export class Session extends EventTarget {
       const all = RTCRtpReceiver.getCapabilities('video').codecs;
       const want = list.map(k => MIME[k].toLowerCase());
       const sorted = [...all.filter(c => want.includes(c.mimeType.toLowerCase())).sort((a, b) => want.indexOf(a.mimeType.toLowerCase()) - want.indexOf(b.mimeType.toLowerCase())),
+        ...all.filter(c => /vp8/i.test(c.mimeType)), // để máy tính chấp nhận VP8 cho đường camera
         ...all.filter(c => /rtx|red|ulpfec/i.test(c.mimeType))];
       vt.setCodecPreferences(sorted);
     } catch {}
@@ -133,16 +143,8 @@ export class Session extends EventTarget {
     const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
     const track = st.getVideoTracks()[0];
     track.contentHint = 'motion';
-    if (this.camSender) await this.camSender.replaceTrack(track);
-    else {
-      const tr = this.pc.addTransceiver(track, { direction: 'sendonly' });
-      try {
-        const caps = RTCRtpSender.getCapabilities('video').codecs;
-        tr.setCodecPreferences([...caps.filter(c => /vp8/i.test(c.mimeType)), ...caps.filter(c => /rtx/i.test(c.mimeType))]);
-      } catch {}
-      this.camSender = tr.sender;
-      await this.renegotiate();
-    }
+    if (!this.camSender) throw new Error('Phiên này chưa mở đường gửi camera. Hãy ngắt và kết nối lại.');
+    await this.camSender.replaceTrack(track);
     this.camTrack?.stop();
     this.camTrack = track;
     try {
@@ -158,12 +160,8 @@ export class Session extends EventTarget {
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Trình duyệt chỉ cho dùng micro khi trang chạy HTTPS hoặc trong ứng dụng TailDesk.');
     const st = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } });
     const track = st.getAudioTracks()[0];
-    if (this.micSender) await this.micSender.replaceTrack(track);
-    else {
-      const tr = this.pc.addTransceiver(track, { direction: 'sendonly' });
-      this.micSender = tr.sender;
-      await this.renegotiate();
-    }
+    if (!this.micSender) throw new Error('Phiên này chưa mở đường gửi micro. Hãy ngắt và kết nối lại.');
+    await this.micSender.replaceTrack(track);
     this.micTrack?.stop();
     this.micTrack = track;
   }

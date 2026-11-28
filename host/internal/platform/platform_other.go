@@ -115,3 +115,8 @@ type VirtualDisplay struct{ Device string }
 func VirtualDisplayAvailable() bool                           { return false }
 func AddVirtualDisplay(w, h, hz int) (*VirtualDisplay, error) { return nil, errUnsupported }
 func (*VirtualDisplay) Remove()                               {}
+
+type SavedDisplay struct{ Device string }
+
+func DisableOtherDisplays(string) []SavedDisplay { return nil }
+func RestoreDisplays([]SavedDisplay)             {}

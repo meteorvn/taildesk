@@ -52,6 +52,7 @@ type Session struct {
 	closeOnce  sync.Once
 	vdisplay   *platform.VirtualDisplay // màn hình phụ ảo của phiên này (rút khi ngắt kết nối)
 	displayMsg string
+	savedDisp  []platform.SavedDisplay // màn hình vật lý đã tắt (chế độ chỉ dùng màn hình ảo)
 	startOnce  sync.Once
 	opened     chan struct{} // đóng khi kênh điều khiển đã mở
 	videoUp    atomic.Bool   // encoder đã chạy được ít nhất một lần
@@ -118,6 +119,7 @@ func (a *App) newAPI(codec string) (*webrtc.API, error) {
 		}
 	}
 	// VP8 để nhận camera từ thiết bị client (trình duyệt nào cũng mã hoá được VP8).
+	// Client đưa VP8 vào ngay lời đề nghị đầu tiên nên không cần thương lượng lại khi bật camera.
 	if codec != "vp8" {
 		m.RegisterCodec(webrtc.RTPCodecParameters{
 			RTPCodecCapability: webrtc.RTPCodecCapability{MimeType: webrtc.MimeTypeVP8, ClockRate: 90000, RTCPFeedback: fb},
@@ -200,8 +202,8 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		sess.Close("lỗi khởi tạo")
 		return nil, nil, err
 	}
-	if s.Display == "extend" {
-		sess.addVirtualDisplay()
+	if s.Display == "extend" || s.Display == "only" {
+		sess.addVirtualDisplay(s.Display == "only")
 	}
 
 	mime := map[string]string{"h264": webrtc.MimeTypeH264, "h265": "video/H265", "av1": "video/AV1"}[s.Codec]
@@ -695,6 +697,12 @@ func (s *Session) close(reason string) {
 	s.cancel()
 	s.inj.ReleaseAll()
 	s.vdisplay.Remove()
+	if saved := s.savedDisp; len(saved) > 0 {
+		go func() { // chờ Windows tự bật lại màn hình vật lý; nếu chưa thì bật lại bằng cấu hình đã lưu
+			time.Sleep(2 * time.Second)
+			platform.RestoreDisplays(saved)
+		}()
+	}
 	s.mu.Lock()
 	pads, cam, muted, prev := s.pads, s.cam, s.mutedHost, s.prevMute
 	s.pads, s.cam, s.mutedHost = nil, nil, false
@@ -814,7 +822,7 @@ func (s *Session) firstStart() {
 
 // addVirtualDisplay cắm một màn hình phụ ảo đúng độ phân giải của thiết bị và chuyển phiên sang màn hình đó.
 // Nếu không tạo được thì phiên tiếp tục ở chế độ xem màn hình có sẵn.
-func (s *Session) addVirtualDisplay() {
+func (s *Session) addVirtualDisplay(only bool) {
 	w, h := s.settings.ClientW&^1, s.settings.ClientH&^1
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
 		w, h = 1920, 1080
@@ -830,17 +838,25 @@ func (s *Session) addVirtualDisplay() {
 		return
 	}
 	s.vdisplay = vd
+	if only { // tắt các màn hình vật lý, chỉ để lại màn hình ảo
+		s.savedDisp = platform.DisableOtherDisplays(vd.Device)
+		time.Sleep(1200 * time.Millisecond)
+		s.app.logf("Đã tắt %d màn hình vật lý trong lúc %s điều khiển", len(s.savedDisp), s.Caller.Name)
+	}
 	ms, err := platform.ListMonitors()
 	if err != nil {
 		return
 	}
 	for i, m := range ms {
 		if m.Device == vd.Device {
-			m.Name = "Màn hình phụ (ảo)"
+			m.Name = "Màn hình ảo"
 			ms[i] = m
 			s.monitors, s.mon, s.settings.Monitor = ms, m, i
 			s.settings.MaxW, s.settings.MaxH = 0, 0 // truyền đúng độ phân giải của màn hình ảo
 			s.displayMsg = fmt.Sprintf("ok:%d×%d", m.W, m.H)
+			if only {
+				s.displayMsg = fmt.Sprintf("only:%d×%d", m.W, m.H)
+			}
 			s.app.logf("Đã thêm màn hình phụ %d×%d cho %s", m.W, m.H, s.Caller.Name)
 		}
 	}

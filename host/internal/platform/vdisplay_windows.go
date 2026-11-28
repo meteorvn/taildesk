@@ -203,3 +203,101 @@ func setDisplayMode(device string, w, h, hz int) bool {
 	r, _, _ := procChangeDisplaySettingsExW.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm[0])), 0, 1 /*CDS_UPDATEREGISTRY*/, 0)
 	return int32(r) == 0
 }
+
+// ---------- Tắt/bật lại màn hình vật lý (chế độ "chỉ dùng màn hình ảo") ----------
+
+var procEnumDisplaySettingsExW = user32.NewProc("EnumDisplaySettingsExW")
+
+// SavedDisplay là cấu hình của một màn hình trước khi bị tắt.
+type SavedDisplay struct {
+	Device string
+	mode   [220]byte // DEVMODEW
+}
+
+const (
+	cdsUpdateRegistry = 0x1
+	cdsSetPrimary     = 0x10
+	cdsNoReset        = 0x10000000
+	dmPosition        = 0x20
+)
+
+func currentMode(device string) ([220]byte, bool) {
+	var dm [220]byte
+	*(*uint16)(unsafe.Pointer(&dm[68])) = 220
+	name, _ := syscall.UTF16PtrFromString(device)
+	r, _, _ := procEnumDisplaySettingsExW.Call(uintptr(unsafe.Pointer(name)), 0xFFFFFFFF /*ENUM_CURRENT_SETTINGS*/, uintptr(unsafe.Pointer(&dm[0])), 0)
+	return dm, r != 0
+}
+
+func applyMode(device string, dm *[220]byte, flags uintptr) {
+	name, _ := syscall.UTF16PtrFromString(device)
+	procChangeDisplaySettingsExW.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm[0])), 0, flags, 0)
+}
+
+// DisableOtherDisplays đặt màn hình keep làm màn hình chính và tắt mọi màn hình khác.
+// Trả về cấu hình cũ để bật lại bằng RestoreDisplays.
+func DisableOtherDisplays(keep string) []SavedDisplay {
+	ms, err := ListMonitors()
+	if err != nil {
+		return nil
+	}
+	var saved []SavedDisplay
+	for _, m := range ms {
+		if m.Device == keep {
+			continue
+		}
+		if dm, ok := currentMode(m.Device); ok {
+			saved = append(saved, SavedDisplay{Device: m.Device, mode: dm})
+		}
+	}
+	if len(saved) == 0 {
+		return nil
+	}
+	if dm, ok := currentMode(keep); ok {
+		*(*uint32)(unsafe.Pointer(&dm[72])) |= dmPosition
+		*(*int32)(unsafe.Pointer(&dm[76])) = 0
+		*(*int32)(unsafe.Pointer(&dm[80])) = 0
+		applyMode(keep, &dm, cdsSetPrimary|cdsUpdateRegistry|cdsNoReset)
+	}
+	for _, s := range saved {
+		var off [220]byte // rộng = cao = 0 nghĩa là tách màn hình khỏi desktop
+		*(*uint16)(unsafe.Pointer(&off[68])) = 220
+		*(*uint32)(unsafe.Pointer(&off[72])) = dmPosition | 0x80000 | 0x100000
+		applyMode(s.Device, &off, cdsUpdateRegistry|cdsNoReset)
+	}
+	procChangeDisplaySettingsExW.Call(0, 0, 0, 0, 0) // áp dụng tất cả cùng lúc
+	return saved
+}
+
+// RestoreDisplays bật lại các màn hình đã tắt. Windows thường tự bật lại khi màn hình ảo bị rút;
+// hàm này chỉ can thiệp khi vẫn còn màn hình chưa hoạt động trở lại.
+func RestoreDisplays(saved []SavedDisplay) {
+	if len(saved) == 0 {
+		return
+	}
+	active := map[string]bool{}
+	if ms, err := ListMonitors(); err == nil {
+		for _, m := range ms {
+			active[m.Device] = true
+		}
+	}
+	missing := false
+	for _, s := range saved {
+		if !active[s.Device] {
+			missing = true
+		}
+	}
+	if !missing {
+		return
+	}
+	for _, s := range saved {
+		dm := s.mode
+		*(*uint32)(unsafe.Pointer(&dm[72])) |= dmPosition | 0x80000 | 0x100000
+		flags := uintptr(cdsUpdateRegistry | cdsNoReset)
+		if *(*int32)(unsafe.Pointer(&dm[76])) == 0 && *(*int32)(unsafe.Pointer(&dm[80])) == 0 {
+			flags |= cdsSetPrimary
+		}
+		applyMode(s.Device, &dm, flags)
+	}
+	procChangeDisplaySettingsExW.Call(0, 0, 0, 0, 0)
+}
