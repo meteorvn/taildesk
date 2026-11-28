@@ -70,6 +70,12 @@ type Injector struct {
 	penLast  pointerTypeInfo // trạng thái gửi gần nhất, để gửi lại khi bút đứng yên
 	penAt    time.Time
 	closed   bool
+
+	touch     uintptr        // thiết bị chạm ảo
+	touches   []touchContact // các ngón đang chạm
+	touchAt   time.Time
+	touchErr  string
+	refreshOn bool
 }
 
 func NewInjector() *Injector {
@@ -210,6 +216,7 @@ func (in *Injector) ReleaseAll() {
 	in.keys = map[Key]bool{}
 	in.buttons = map[int]bool{}
 	penDown := in.penDown || in.penRange
+	in.releaseTouchesLocked()
 	in.mu.Unlock()
 	for k := range keys {
 		in.Key(k, false)
@@ -307,7 +314,7 @@ func (in *Injector) Pen(e PenEvent) bool {
 			return false
 		}
 		in.pen = h
-		go in.penRefresh()
+		in.startRefresh()
 	}
 	var pti pointerTypeInfo
 	pti.Type = ptPen
@@ -369,9 +376,17 @@ func (in *Injector) Pen(e PenEvent) bool {
 	return r != 0
 }
 
-// penRefresh gửi lại trạng thái bút mỗi 50 ms khi bút đứng yên. Trình duyệt không gửi sự kiện khi bút
-// không di chuyển, còn Windows coi bút đã rời đi nếu quá lâu không nhận được cập nhật.
-func (in *Injector) penRefresh() {
+// startRefresh bật luồng gửi lại trạng thái bút/ngón tay (một lần). Phải giữ in.mu.
+func (in *Injector) startRefresh() {
+	if !in.refreshOn {
+		in.refreshOn = true
+		go in.refresh()
+	}
+}
+
+// refresh gửi lại trạng thái bút và các ngón tay mỗi 50 ms khi chúng đứng yên. Trình duyệt không gửi sự kiện
+// khi không có chuyển động, còn Windows coi bút/ngón tay đã rời đi nếu quá lâu không nhận được cập nhật.
+func (in *Injector) refresh() {
 	t := time.NewTicker(50 * time.Millisecond)
 	defer t.Stop()
 	for range t.C {
@@ -388,6 +403,9 @@ func (in *Injector) penRefresh() {
 			}
 			procInjectSyntheticPointerInput.Call(in.pen, uintptr(unsafe.Pointer(&pti)), 1)
 		}
+		if len(in.touches) > 0 && time.Since(in.touchAt) >= 45*time.Millisecond {
+			in.injectTouches()
+		}
 		in.mu.Unlock()
 	}
 }
@@ -401,6 +419,10 @@ func (in *Injector) Close() {
 	if in.pen != 0 && procDestroySyntheticPointerDevice.Find() == nil {
 		procDestroySyntheticPointerDevice.Call(in.pen)
 		in.pen = 0
+	}
+	if in.touch != 0 && procDestroySyntheticPointerDevice.Find() == nil {
+		procDestroySyntheticPointerDevice.Call(in.touch)
+		in.touch = 0
 	}
 }
 

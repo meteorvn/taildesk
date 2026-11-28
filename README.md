@@ -27,6 +27,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Hai kiểu điều khiển cảm ứng**:
   - *Touchpad*: kéo để di chuột, chạm để nhấp, chạm hai ngón để nhấp phải, chạm đúp rồi giữ để kéo thả.
   - *Màn hình cảm ứng*: chạm đúng chỗ để nhấp, giữ để nhấp phải.
+  - *Chạm trực tiếp*: ở kiểu Màn hình cảm ứng, tắt nút "Zoom: máy này" thì mọi thao tác chạm (tối đa 10 ngón) được gửi nguyên sang Windows, như thể máy tính có màn hình cảm ứng thật.
   - Cả hai kiểu: kéo hai ngón để cuộn, chụm/mở hai ngón để phóng to, chạm ba ngón để mở thanh công cụ.
 - **Con trỏ đồng bộ**: client hiện đúng hình con trỏ của Windows (mũi tên, chữ I, bàn tay, con trỏ riêng của ứng dụng…).
   - Với chuột thật, con trỏ được vẽ ngay trên máy client nên không có độ trễ.

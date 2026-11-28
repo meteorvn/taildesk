@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.2';
+const VERSION = '1.2.3';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -286,7 +286,8 @@ function helpSheet() {
       <h3>Chế độ Màn hình cảm ứng</h3>
       <ul><li>Nút tròn nổi ở cạnh màn hình: chạm để mở menu, giữ và kéo để đổi chỗ</li>
       <li>Chạm đúng chỗ để nhấp · Giữ 0,5 giây: nhấp phải · Kéo 1 ngón: kéo thả</li>
-      <li>Khi đang phóng to, kéo 2 ngón để di chuyển khung nhìn</li></ul>
+      <li>Khi đang phóng to, kéo 2 ngón để di chuyển khung nhìn</li>
+      <li>Tắt nút “Zoom: máy này”: mọi thao tác chạm (nhiều ngón, vuốt, chụm, giữ lâu) được gửi nguyên sang máy tính, như thể máy tính có màn hình cảm ứng</li></ul>
       <h3>Bút stylus</h3>
       <ul><li>Lực nhấn, độ nghiêng, đầu tẩy và nút bên được gửi tới Windows Ink. Khi đang dùng bút, chạm bằng tay bị bỏ qua.</li></ul>
       <h3>Bàn phím & chuột thật</h3>
@@ -440,6 +441,8 @@ async function connect(h) {
 function onHello(h) {
   hello = h;
   input.setMonitor(h.monitors?.[h.current]);
+  input.hostTouch = !!h.touch;
+  updateZoomMode();
   const g = $('#monGroup');
   g.innerHTML = '';
   if ((h.monitors?.length || 0) > 1) {
@@ -584,15 +587,26 @@ $('#tbMode').onclick = () => {
   settings.touchMode = settings.touchMode === 'touchpad' ? 'touch' : 'touchpad'; saveSettings();
   input?.setMode(settings.touchMode);
   $('#tbMode span').textContent = settings.touchMode === 'touchpad' ? 'Touchpad' : 'Cảm ứng';
+  updateZoomMode();
+  if (settings.localZoom === false) input?.showHint(zoomModeInfo()[1], 2400);
 };
+// Nút này quyết định thao tác nhiều ngón tác động lên đâu:
+//  - bật: phóng to/dời khung nhìn trên thiết bị này;
+//  - tắt + Touchpad: gửi phóng to và cuộn sang máy tính;
+//  - tắt + Màn hình cảm ứng: gửi nguyên mọi thao tác chạm sang máy tính (như máy tính có màn hình cảm ứng).
+function zoomModeInfo() {
+  if (settings.localZoom !== false) return ['Zoom: máy này', 'Chụm/kéo hai ngón: phóng to và dời khung nhìn trên thiết bị này'];
+  if (settings.touchMode === 'touch' && input?.hostTouch && !input.hostTouchFailed) return ['Chạm: máy tính', 'Mọi thao tác chạm được gửi sang máy tính như màn hình cảm ứng thật'];
+  return ['Zoom: máy tính', 'Chụm/kéo hai ngón: phóng to và cuộn trên máy tính'];
+}
 function updateZoomMode() {
-  const on = settings.localZoom !== false;
-  $('#tbZoomMode').classList.toggle('on', on);
-  $('#tbZoomMode span').textContent = on ? 'Zoom: máy này' : 'Zoom: máy tính';
+  $('#tbZoomMode').classList.toggle('on', settings.localZoom !== false);
+  $('#tbZoomMode span').textContent = zoomModeInfo()[0];
 }
 $('#tbZoomMode').onclick = () => {
+  input?.cancelDirectTouches();
   settings.localZoom = settings.localZoom === false; saveSettings(); updateZoomMode();
-  input?.showHint(settings.localZoom ? 'Chụm/kéo hai ngón: phóng to và dời khung nhìn trên thiết bị này' : 'Chụm/kéo hai ngón: phóng to và cuộn trên máy tính', 2200);
+  input?.showHint(zoomModeInfo()[1], 2400);
 };
 updateZoomMode();
 $('#tbQuality').onclick = () => qualitySheet();
@@ -623,6 +637,11 @@ function onMediaInfo(m) {
   if (m.camera) toast(m.camera === 'ok' ? '📷 Camera đang được dùng làm camera ảo “DirectShow Softcam” trên máy tính' : 'Camera ảo: ' + m.camera, 4500);
   if (m.mic) toast(m.mic.startsWith('ok:') ? '🎤 Micro đang phát vào máy tính. Trong ứng dụng, chọn micro “CABLE Output”.' : 'Micro ảo: ' + m.mic, 5000);
   if (m.gamepad && m.gamepad !== 'ok') toast('Tay cầm: ' + m.gamepad, 5000);
+  if (m.touch) { // máy tính không nhận chạm trực tiếp → quay về điều khiển bằng chuột giả lập
+    if (input) { input.cancelDirectTouches(); input.hostTouchFailed = true; }
+    updateZoomMode();
+    toast(m.touch + '. Thao tác chạm sẽ được chuyển thành chuột như trước.', 6000);
+  }
   if (m.display?.startsWith('only:')) toast(`🔒 Đang dùng màn hình ảo ${m.display.slice(5)}. Màn hình thật của máy tính đã tắt và sẽ bật lại khi ngắt kết nối.`, 6000);
   else if (m.display) toast(m.display.startsWith('ok:') ? `➕ Đã thêm màn hình phụ ${m.display.slice(3)}. Kéo cửa sổ trên máy tính sang màn hình này để dùng.` : 'Không thêm được màn hình phụ, đang xem màn hình có sẵn. ' + m.display, 6000);
 }

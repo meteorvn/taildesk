@@ -43,6 +43,10 @@ export class InputController {
     // khung hình). Trang http thường thì không có. Không đoán trước: lúc nào sự kiện này thật sự tới thì mới
     // bỏ qua pointermove tương ứng.
     this.rawAt = -1e9;
+    // Chạm trực tiếp: gửi nguyên thao tác của từng ngón sang máy tính (Windows nhận như màn hình cảm ứng thật).
+    this.hostTouch = false;       // máy tính có hỗ trợ không (báo trong lời chào)
+    this.hostTouchFailed = false; // máy tính báo không nhận được → quay về giả lập chuột
+    this.fwd = new Map();         // các ngón đang được gửi thẳng: pointerId → {t, x, y, moved}
     this.wheelAcc = { x: 0, y: 0 };
     this.lastInputType = settings.isTouch ? 'touch' : 'mouse';
     this.bottomInset = 0;          // phần màn hình bị bàn phím ảo + thanh phím che
@@ -229,6 +233,7 @@ export class InputController {
   detach() {
     for (const [ev, list] of Object.entries(this._h)) for (const [el, fn, opt] of list) el.removeEventListener(ev, fn, opt);
     this._h = {};
+    this.cancelDirectTouches();
     clearTimeout(this._ft);
     if (document.pointerLockElement) document.exitPointerLock();
   }
@@ -315,9 +320,37 @@ export class InputController {
   }
 
   // ---------- Cảm ứng ----------
+  // Chạm trực tiếp bật khi: kiểu "Màn hình cảm ứng" + tắt "Zoom: máy này" + máy tính hỗ trợ.
+  get directTouch() {
+    return this.mode === 'touch' && this.settings.localZoom === false && this.hostTouch && !this.hostTouchFailed;
+  }
+  fwdTouch(phase, e) {
+    const r = this.contentRect();
+    const p = this.toNorm(e.clientX, e.clientY);
+    let f = this.fwd.get(e.pointerId);
+    if (phase === 'd') {
+      try { this.stage.setPointerCapture(e.pointerId); } catch {}
+      f = { t: now(), x: e.clientX, y: e.clientY, moved: false };
+      this.fwd.set(e.pointerId, f);
+    } else if (f && Math.hypot(e.clientX - f.x, e.clientY - f.y) > 9) f.moved = true;
+    this.send(['tc', phase, e.pointerId, +p.x.toFixed(5), +p.y.toFixed(5), +(e.pressure || 0).toFixed(3),
+      +((e.width || 0) / r.width).toFixed(4), +((e.height || 0) / r.height).toFixed(4)]);
+    if (phase === 'u' || phase === 'c') {
+      this.fwd.delete(e.pointerId);
+      // Chạm nhanh một ngón: ghi nhận để tự hiện bàn phím khi chạm vào ô nhập chữ
+      if (phase === 'u' && f && !f.moved && now() - f.t < 300 && this.fwd.size === 0) { this.lastTapTime = now(); this.onTap?.(); }
+    }
+  }
+  // Nhấc mọi ngón đang gửi thẳng (khi đổi chế độ hoặc ngắt kết nối giữa chừng).
+  cancelDirectTouches() {
+    for (const id of this.fwd.keys()) this.send(['tc', 'c', id, 0, 0, 0, 0, 0]);
+    this.fwd.clear();
+  }
+
   touchDown(e) {
     if (now() - this.lastPen < 400) return; // chống chạm nhầm bằng lòng bàn tay khi đang dùng bút
     this.setInputType('touch');
+    if (this.directTouch) return this.fwdTouch('d', e);
     try { this.stage.setPointerCapture(e.pointerId); } catch {}
     const t = { id: e.pointerId, x0: e.clientX, y0: e.clientY, x: e.clientX, y: e.clientY, t0: now(), lx: e.clientX, ly: e.clientY, lt: now(), moved: false };
     this.touches.set(e.pointerId, t);
@@ -358,6 +391,7 @@ export class InputController {
   }
 
   touchMove(e) {
+    if (this.fwd.has(e.pointerId)) return this.fwdTouch('m', e);
     const t = this.touches.get(e.pointerId);
     if (!t) return;
     const evs = e.getCoalescedEvents?.() || [e];
@@ -448,6 +482,7 @@ export class InputController {
   }
 
   touchUp(e, cancel) {
+    if (this.fwd.has(e.pointerId)) return this.fwdTouch(cancel ? 'c' : 'u', e);
     const t = this.touches.get(e.pointerId);
     if (!t) return;
     this.touches.delete(e.pointerId);
@@ -484,6 +519,7 @@ export class InputController {
   }
 
   setMode(m) {
+    this.cancelDirectTouches();
     this.mode = m;
     this.showHint(m === 'touchpad' ? 'Touchpad: kéo 1 ngón để di chuột, chạm để nhấp' : 'Cảm ứng: chạm đúng chỗ để nhấp, giữ để chuột phải', 1800);
     this.renderCursor();

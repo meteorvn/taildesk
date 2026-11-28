@@ -28,6 +28,15 @@ type PenEvent struct {
 	Barrel   bool
 }
 
+// TouchEvent là một sự kiện chạm của một ngón tay, đã quy đổi ra toạ độ màn hình thật.
+type TouchEvent struct {
+	Phase    string // d = đặt xuống, m = di chuyển, u = nhấc, c = huỷ
+	ID       int    // mã ngón (giữ nguyên từ lúc đặt xuống tới lúc nhấc)
+	X, Y     int
+	Pressure float64 // 0..1 (0 = không rõ)
+	RX, RY   int     // nửa bề rộng/cao vùng tiếp xúc, tính bằng pixel
+}
+
 // CursorState là trạng thái con trỏ chuột hiện tại trên host.
 type CursorState struct {
 	X, Y    int

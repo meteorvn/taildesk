@@ -38,33 +38,34 @@ type Session struct {
 	ctx    context.Context
 	cancel context.CancelFunc
 
-	videoMu    sync.Mutex // chỉ một lần khởi động encoder tại một thời điểm
-	mu         sync.Mutex
-	dc         *webrtc.DataChannel
-	monitors   []platform.Monitor
-	mon        platform.Monitor
-	encoder    string
-	inputs     atomic.Int64
-	frames     atomic.Int64
-	bytes      atomic.Int64
-	lastIDR    time.Time
-	sentShapes map[uintptr]bool
-	openOnce   sync.Once
-	closeOnce  sync.Once
-	vdisplay   *platform.VirtualDisplay // màn hình phụ ảo của phiên này (rút khi ngắt kết nối)
-	displayMsg string
-	onlyMode   bool // phiên này đã tắt màn hình vật lý (chế độ chỉ dùng màn hình ảo)
-	startOnce  sync.Once
-	opened     chan struct{} // đóng khi kênh điều khiển đã mở
-	videoUp    atomic.Bool   // encoder đã chạy được ít nhất một lần
-	vsender    *webrtc.RTPSender
-	playoutID  atomic.Int32 // ID phần mở rộng RTP playout-delay đã thoả thuận (0 = không dùng)
-	cam        *platform.VirtualCamera
-	pads       *platform.Gamepads
-	padErr     bool
-	mutedHost  bool // đã tắt tiếng loa host (âm thanh chỉ phát trên thiết bị)
-	prevMute   bool
-	stats      SessionStats
+	videoMu     sync.Mutex // chỉ một lần khởi động encoder tại một thời điểm
+	mu          sync.Mutex
+	dc          *webrtc.DataChannel
+	monitors    []platform.Monitor
+	mon         platform.Monitor
+	encoder     string
+	inputs      atomic.Int64
+	touchWarned atomic.Bool
+	frames      atomic.Int64
+	bytes       atomic.Int64
+	lastIDR     time.Time
+	sentShapes  map[uintptr]bool
+	openOnce    sync.Once
+	closeOnce   sync.Once
+	vdisplay    *platform.VirtualDisplay // màn hình phụ ảo của phiên này (rút khi ngắt kết nối)
+	displayMsg  string
+	onlyMode    bool // phiên này đã tắt màn hình vật lý (chế độ chỉ dùng màn hình ảo)
+	startOnce   sync.Once
+	opened      chan struct{} // đóng khi kênh điều khiển đã mở
+	videoUp     atomic.Bool   // encoder đã chạy được ít nhất một lần
+	vsender     *webrtc.RTPSender
+	playoutID   atomic.Int32 // ID phần mở rộng RTP playout-delay đã thoả thuận (0 = không dùng)
+	cam         *platform.VirtualCamera
+	pads        *platform.Gamepads
+	padErr      bool
+	mutedHost   bool // đã tắt tiếng loa host (âm thanh chỉ phát trên thiết bị)
+	prevMute    bool
+	stats       SessionStats
 }
 
 // SessionStats được hiển thị trong bảng điều khiển của host.
@@ -463,7 +464,7 @@ func (s *Session) sendMonitors() {
 	info := map[string]any{
 		"monitors": s.monitors, "current": s.settings.Monitor, "codec": s.settings.Codec,
 		"encoder": s.encoder, "width": w, "height": h, "fps": s.settings.FPS, "kbps": s.settings.Kbps,
-		"mode": s.settings.Mode, "pen": platform.PenSupported(), "host": s.app.cfg.Get().Name,
+		"mode": s.settings.Mode, "pen": platform.PenSupported(), "touch": platform.PenSupported(), "host": s.app.cfg.Get().Name,
 		"caps": mediaCaps(), "audioOut": s.settings.AudioOut,
 	}
 	s.mu.Unlock()
@@ -595,6 +596,17 @@ func (s *Session) handle(data []byte) {
 	case "t": // gõ chữ Unicode
 		txt, _ := arg(1).(string)
 		s.inj.Text(txt)
+	case "tc": // chạm trực tiếp: ["tc", pha, mã ngón, x, y, lực, rộng, cao] – Windows nhận như màn hình cảm ứng thật
+		phase, _ := arg(1).(string)
+		x, y := s.toScreen(num(arg(3)), num(arg(4)))
+		s.mu.Lock()
+		mw, mh := s.mon.W, s.mon.H
+		s.mu.Unlock()
+		ok := s.inj.Touch(platform.TouchEvent{Phase: phase, ID: int(num(arg(2))), X: x, Y: y, Pressure: num(arg(5)),
+			RX: int(num(arg(6)) * float64(mw) / 2), RY: int(num(arg(7)) * float64(mh) / 2)})
+		if !ok && s.touchWarned.CompareAndSwap(false, true) {
+			s.mediaInfo("touch", "Windows không nhận thao tác chạm ảo ("+s.inj.TouchError()+")")
+		}
 	case "p": // bút cảm ứng
 		phase, _ := arg(1).(string)
 		x, y := s.toScreen(num(arg(2)), num(arg(3)))

@@ -31,6 +31,8 @@ func (*Injector) Key(Key, bool)          {}
 func (*Injector) Text(string)            {}
 func (*Injector) ReleaseAll()            {}
 func (*Injector) Close()                 {}
+func (*Injector) Touch(TouchEvent) bool  { return false }
+func (*Injector) TouchError() string     { return "chỉ hỗ trợ Windows" }
 func (*Injector) Pen(PenEvent) bool      { return false }
 func PenSupported() bool                 { return false }
 func SetClipboard(string) bool           { return false }
