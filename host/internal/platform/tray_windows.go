@@ -303,12 +303,8 @@ func OpenAppWindow(url string) {
 		}
 		args := `--app=` + url + ` --window-size=1100,780 --no-first-run`
 		if isElevated() {
-			cmd := exec.Command("runas")
-			cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true,
-				CmdLine: `runas /trustlevel:0x20000 "\"` + p + `\" ` + args + `"`}
-			if cmd.Start() == nil {
-				return
-			}
+			// TailDesk chạy quyền Admin: Edge mở bằng quyền hạn chế (runas /trustlevel) hay bị lỗi mạng,
+			// nên nhờ Explorer mở bằng trình duyệt mặc định với quyền người dùng thường.
 			exec.Command("explorer.exe", url).Start()
 			return
 		}

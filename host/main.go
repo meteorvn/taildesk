@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"sync"
 	"time"
 
@@ -155,6 +156,10 @@ func main() {
 	logFile, _ := os.OpenFile(filepath.Join(configDir(), "taildesk.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if logFile != nil {
 		log.SetOutput(logFile)
+	}
+	// Ghi lại lỗi nghiêm trọng (nếu chương trình bị dừng đột ngột) để dễ tìm nguyên nhân.
+	if crash, err := os.OpenFile(filepath.Join(configDir(), "crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		debug.SetCrashOutput(crash, debug.CrashOptions{})
 	}
 
 	a := &App{cfg: cfg, pins: newPinManager(), sessions: map[string]*Session{}}

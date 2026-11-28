@@ -3,10 +3,12 @@ package main
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"os"
 	"path/filepath"
+	"runtime/debug"
 	"strings"
 	"time"
 
@@ -96,6 +98,12 @@ func (a *App) routes() http.Handler {
 // guard: chặn mọi kết nối không đến từ LAN/Tailscale, thêm CORS cho client web chạy trên NAS.
 func (a *App) guard(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		defer func() {
+			if e := recover(); e != nil {
+				a.logf("LỖI khi xử lý %s %s: %v\n%s", r.Method, r.URL.Path, e, debug.Stack())
+				http.Error(w, fmt.Sprint("Lỗi nội bộ: ", e), http.StatusInternalServerError)
+			}
+		}()
 		if !networkAllowed(a.cfg.Get(), remoteIP(r)) {
 			http.Error(w, "TailDesk chỉ nhận kết nối từ mạng nội bộ hoặc Tailscale", http.StatusForbidden)
 			return
