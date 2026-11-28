@@ -49,14 +49,14 @@ export class Session extends EventTarget {
       if (k === 'answer' && this._answerWait) { this._answerWait(v); this._answerWait = null; return; }
       this.emit(k, v);
     };
-    dc.onopen = () => this.emit('open');
+    dc.onopen = () => { this.emit('open'); this.send(['hi']); };
 
     const stream = new MediaStream();
     pc.ontrack = e => {
       stream.addTrack(e.track);
       // Bỏ bộ đệm chống giật: hiển thị khung hình ngay khi giải mã xong.
       this.receivers = [...(this.receivers || []), e.receiver];
-      this.applySmooth(this.settings.smooth);
+      this.applySmooth(this.settings.buffer);
       videoEl.srcObject = stream;
       videoEl.play().catch(() => {
         // Trình duyệt chặn tự phát có tiếng: phát không tiếng trước, chạm vào màn hình để bật tiếng.
@@ -93,7 +93,7 @@ export class Session extends EventTarget {
       method: 'POST', timeout: 25000,
       body: { offer: pc.localDescription, settings: {
         codecs: list, fps: s.fps, kbps: s.kbps, monitor: s.monitor ?? -1, mode: s.mode,
-        maxW: s.maxW || 0, maxH: s.maxH || 0, audio: !!s.audio, audioOut: s.audioOut, colorAccurate: !!s.colorAccurate, drawCursor: !!s.drawCursor, smooth: !!s.smooth } },
+        maxW: s.maxW || 0, maxH: s.maxH || 0, audio: !!s.audio, audioOut: s.audioOut, colorAccurate: !!s.colorAccurate, drawCursor: !!s.drawCursor, smooth: !!s.smooth, zeroDelay: !s.buffer } },
     });
     this.codec = res.codec;
     const ans = { type: res.answer.type, sdp: stereo(res.answer.sdp) };
@@ -102,9 +102,9 @@ export class Session extends EventTarget {
     return res;
   }
 
-  // Chống xé hình: giữ ~80 ms bộ đệm để khung hình hiển thị đều; tắt = hiển thị ngay (trễ thấp nhất).
+  // Bộ đệm hiển thị: bật = giữ ~80 ms để hình đều khi Wi‑Fi chập chờn; tắt = hiển thị ngay (trễ thấp nhất).
   applySmooth(on) {
-    this.settings.smooth = on;
+    this.settings.buffer = on;
     for (const r of this.receivers || []) {
       try { r.jitterBufferTarget = on ? 80 : 0; } catch {}
       try { r.playoutDelayHint = on ? 0.08 : 0; } catch {}

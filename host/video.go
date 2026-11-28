@@ -31,7 +31,8 @@ type StreamSettings struct {
 	Audio         bool     `json:"audio"`
 	ColorAccurate bool     `json:"colorAccurate"` // chuyển màu BT.709 bằng CPU, chính xác nhất cho đồ hoạ
 	DrawCursor    bool     `json:"drawCursor"`    // vẽ con trỏ chuột thẳng vào hình (thay cho con trỏ do client vẽ)
-	Smooth        bool     `json:"smooth"`        // chống xé/vỡ hình khi mạng yếu: bộ đệm lớn hơn, chất lượng đều hơn
+	Smooth        bool     `json:"smooth"`        // chống vỡ hình khi bitrate thấp: bộ đệm mã hoá lớn hơn một chút
+	ZeroDelay     bool     `json:"zeroDelay"`     // yêu cầu trình duyệt hiển thị ngay (playout-delay = 0)
 	AudioOut      string   `json:"audioOut"`      // client | host | both: âm thanh phát ở đâu
 }
 
@@ -194,8 +195,9 @@ func encoderArgs(e Encoder, s StreamSettings) []string {
 		vbvFrames = s.FPS / 4 // đồ hoạ: cho phép khung I lớn hơn để chữ và nét mảnh sắc hơn
 	}
 	if s.Smooth {
-		// Mạng yếu/bitrate thấp: bộ đệm ~0,5 giây để khung hình không bị vỡ khối hoặc rách khi cảnh thay đổi nhiều.
-		vbvFrames = max(vbvFrames, s.FPS/2)
+		// Bitrate thấp: cho phép khung hình lớn gấp ~5 lần bình quân để cảnh thay đổi nhiều không bị vỡ khối,
+		// nhưng không quá lớn (khung quá lớn truyền lâu → trình duyệt tự tăng bộ đệm → trễ).
+		vbvFrames = max(vbvFrames, 5)
 	}
 	buf := fmt.Sprintf("%dk", kbps*vbvFrames/s.FPS+1)
 	gop := fmt.Sprint(s.FPS * 4)

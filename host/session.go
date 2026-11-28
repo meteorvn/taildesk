@@ -48,6 +48,9 @@ type Session struct {
 	bytes      atomic.Int64
 	lastIDR    time.Time
 	sentShapes map[uintptr]bool
+	openOnce   sync.Once
+	vsender    *webrtc.RTPSender
+	playoutID  atomic.Int32 // ID phần mở rộng RTP playout-delay đã thoả thuận (0 = không dùng)
 	cam        *platform.VirtualCamera
 	pads       *platform.Gamepads
 	padErr     bool
@@ -121,6 +124,8 @@ func (a *App) newAPI(codec string) (*webrtc.API, error) {
 	}, webrtc.RTPCodecTypeAudio); err != nil {
 		return nil, err
 	}
+	// playout-delay = 0: trình duyệt hiển thị khung hình ngay khi giải mã xong, không tự tăng bộ đệm.
+	m.RegisterHeaderExtension(webrtc.RTPHeaderExtensionCapability{URI: playoutDelayURI}, webrtc.RTPCodecTypeVideo)
 	ir := &interceptor.Registry{}
 	if err := webrtc.RegisterDefaultInterceptors(m, ir); err != nil {
 		return nil, err
@@ -198,6 +203,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	if err != nil {
 		return fail(err)
 	}
+	sess.vsender = vsender
 	go sess.readRTCP(vsender)
 
 	if s.Audio {
@@ -228,6 +234,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		sess.mu.Unlock()
 		dc.OnOpen(func() { sess.onOpen() })
 		dc.OnMessage(func(m webrtc.DataChannelMessage) { sess.handle(m.Data) })
+		if dc.ReadyState() == webrtc.DataChannelStateOpen { // kênh đã mở sẵn → không chờ sự kiện OnOpen
+			go sess.onOpen()
+		}
 	})
 	pc.OnTrack(func(t *webrtc.TrackRemote, r *webrtc.RTPReceiver) { go sess.onRemoteTrack(t, r) })
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
@@ -237,6 +246,8 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 			sess.Close("mất kết nối")
 		case webrtc.PeerConnectionStateDisconnected:
 			sess.inj.ReleaseAll()
+		case webrtc.PeerConnectionStateConnected:
+			sess.updatePlayoutID()
 		}
 	})
 
@@ -262,6 +273,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 			sess.frames.Add(1)
 		}
 		sess.bytes.Add(int64(len(p.Payload) + 12))
+		if id := sess.playoutID.Load(); id > 0 && id < 15 {
+			p.SetExtension(uint8(id), []byte{0, 0, 0}) // min = max = 0 ms
+		}
 		sess.video.WriteRTP(p)
 	}, a.logf)
 	if err != nil {
@@ -419,6 +433,12 @@ func (s *Session) sendMonitors() {
 }
 
 func (s *Session) onOpen() {
+	first := false
+	s.openOnce.Do(func() { first = true })
+	if !first {
+		return
+	}
+	s.updatePlayoutID()
 	s.sendMonitors()
 	s.app.notify("TailDesk", s.Caller.Name+" đã kết nối")
 	go s.cursorLoop()
@@ -567,6 +587,7 @@ func (s *Session) handle(data []byte) {
 		s.settings.ColorAccurate = q.ColorAccurate
 		s.settings.DrawCursor = q.DrawCursor
 		s.settings.Smooth = q.Smooth
+		s.settings.ZeroDelay = q.ZeroDelay
 		if q.AudioOut != "" {
 			s.settings.AudioOut = q.AudioOut
 		}
@@ -575,6 +596,7 @@ func (s *Session) handle(data []byte) {
 		s.mu.Unlock()
 		go func() {
 			s.applyAudioOut()
+			s.updatePlayoutID()
 			if err := s.startVideo(); err == nil {
 				s.sendMonitors()
 			}
@@ -601,6 +623,8 @@ func (s *Session) handle(data []byte) {
 				pads.Remove(int(num(arg(1))))
 			}
 		}
+	case "hi": // client hỏi lại thông tin phiên (màn hình, codec, encoder)
+		s.sendMonitors()
 	case "ping":
 		s.send("pong", arg(1))
 	}
@@ -709,5 +733,30 @@ func (s *Session) gamepad(idx int, r platform.XUSBReport) {
 	s.mu.Unlock()
 	if err := pads.Update(idx, r, func(large, small uint8) { s.send("rumble", []int{idx, int(large), int(small)}) }); err != nil {
 		s.app.logf("Tay cầm %d: %v", idx+1, err)
+	}
+}
+
+const playoutDelayURI = "http://www.webrtc.org/experiments/rtp-hdrext/playout-delay"
+
+// updatePlayoutID tìm ID của phần mở rộng playout-delay đã thoả thuận với trình duyệt.
+// Khi client bật "Chống xé hình: Bật" thì không gửi, để trình duyệt tự giữ bộ đệm cho mượt.
+func (s *Session) updatePlayoutID() {
+	s.mu.Lock()
+	zero := s.settings.ZeroDelay
+	snd := s.vsender
+	s.mu.Unlock()
+	if snd == nil {
+		return
+	}
+	var id int32
+	if zero {
+		for _, e := range snd.GetParameters().HeaderExtensions {
+			if e.URI == playoutDelayURI {
+				id = int32(e.ID)
+			}
+		}
+	}
+	if s.playoutID.Swap(id) != id {
+		s.app.logf("Hiển thị tức thì (playout-delay=0): %v", id > 0)
 	}
 }

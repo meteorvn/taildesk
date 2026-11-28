@@ -227,7 +227,7 @@ async function settingsSheet() {
     <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}
       <div class="hint">“Thiết bị này”: tắt tiếng loa máy tính trong lúc điều khiển. “Máy tính”: không truyền âm thanh.</div></div>
     <div class="field"><label>Chống xé/vỡ hình khi mạng yếu</label>${seg('smooth', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], settings.smooth)}
-      <div class="hint">Bật: hình đều và ít vỡ hơn, trễ thêm khoảng 80 ms. Tự động: bật khi bitrate ≤ 10 Mbps.</div></div>
+      <div class="hint">Tự động: khi bitrate ≤ 10 Mbps, máy tính mã hoá chống vỡ khối, độ trễ gần như không đổi. Bật: thêm bộ đệm khoảng 80 ms để hình đều khi Wi‑Fi chập chờn, nhưng trễ hơn.</div></div>
     <label class="switch"><span>Dùng tay cầm chơi game<small>Tay cầm nối với thiết bị này sẽ thành tay cầm Xbox trên máy tính</small></span><input type="checkbox" name="gamepad" ${settings.gamepad ? 'checked' : ''}></label>
     <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
     <label class="switch"><span>Tự hiện bàn phím khi chạm vào ô nhập chữ</span><input type="checkbox" name="autoKeyboard" ${settings.autoKeyboard ? 'checked' : ''}></label>
@@ -317,7 +317,7 @@ async function connect(h) {
   const video = $('#video');
   const audio = settings.audioOut !== 'host';
   video.muted = !audio;
-  session = new Session(h, { ...settings, audio, smooth: smoothOn(), maxW, maxH });
+  session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
   input = new InputController({
@@ -581,8 +581,9 @@ function qualitySheet() {
   const apply = () => {
     const [maxW, maxH] = resolutionLimit(s.resolution);
     const smooth = smoothOn(s.smooth, +s.kbps);
-    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, audioOut: s.audioOut }]);
-    session?.applySmooth(smooth);
+    const buffer = s.smooth === 'on';
+    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, zeroDelay: !buffer, audioOut: s.audioOut }]);
+    session?.applySmooth(buffer);
     if (session?.settings.audio) $('#video').muted = s.audioOut === 'host';
     if (s.audioOut !== 'host' && !session?.settings.audio) toast('Kết nối lại để nghe âm thanh trên thiết bị này', 3500);
     Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth: s.smooth, audioOut: s.audioOut }); saveSettings();
