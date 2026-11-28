@@ -14,6 +14,7 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
+  autoKeyboard: isTouch, drawCursor: false,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
@@ -221,6 +222,8 @@ async function settingsSheet() {
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
     <label class="switch"><span>Âm thanh từ máy tính</span><input type="checkbox" name="audio" ${settings.audio ? 'checked' : ''}></label>
     <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
+    <label class="switch"><span>Tự hiện bàn phím khi chạm vào ô nhập chữ</span><input type="checkbox" name="autoKeyboard" ${settings.autoKeyboard ? 'checked' : ''}></label>
+    <label class="switch"><span>Vẽ con trỏ chuột vào hình<small>Dùng nếu con trỏ không hiện hoặc lệch vị trí</small></span><input type="checkbox" name="drawCursor" ${settings.drawCursor ? 'checked' : ''}></label>
     <label class="switch"><span>Tự toàn màn hình khi kết nối</span><input type="checkbox" name="autoFullscreen" ${settings.autoFullscreen ? 'checked' : ''}></label>
     <label class="switch"><span>Hiện thông số kết nối</span><input type="checkbox" name="showStats" ${settings.showStats ? 'checked' : ''}></label>
     <div class="field" style="margin-top:12px"><label>Tên thiết bị này</label><input type="text" name="devname" value="${esc(api.deviceName())}"></div>
@@ -252,7 +255,8 @@ function helpSheet() {
       <li>Chạm đúp rồi giữ: kéo thả · Kéo 2 ngón: cuộn · Chụm/mở 2 ngón: phóng to</li>
       <li>Chạm 3 ngón: hiện/ẩn thanh công cụ</li></ul>
       <h3>Chế độ Màn hình cảm ứng</h3>
-      <ul><li>Chạm đúng chỗ để nhấp · Giữ 0,5 giây: nhấp phải · Kéo 1 ngón: kéo thả</li>
+      <ul><li>Nút tròn nổi ở cạnh màn hình: chạm để mở menu, giữ và kéo để đổi chỗ</li>
+      <li>Chạm đúng chỗ để nhấp · Giữ 0,5 giây: nhấp phải · Kéo 1 ngón: kéo thả</li>
       <li>Khi đang phóng to, kéo 2 ngón để di chuyển khung nhìn</li></ul>
       <h3>Bút stylus</h3>
       <ul><li>Lực nhấn, độ nghiêng, đầu tẩy và nút bên được gửi tới Windows Ink. Khi đang dùng bút, chạm bằng tay bị bỏ qua.</li></ul>
@@ -310,7 +314,13 @@ async function connect(h) {
     stage: $('#stage'), viewport: $('#viewport'), video, cursorEl: $('#cursor'), hint: $('#gestureHint'), settings,
     send: a => session?.send(a), onToggleToolbar: () => toggleToolbar(),
   });
+  input.lastInputType = isTouch ? 'touch' : 'mouse';
   input.onLockChange = locked => $('#tbLock').classList.toggle('on', locked);
+  // Chạm vào ô nhập chữ trên máy tính (con trỏ hình chữ I) → tự hiện bàn phím
+  input.onTap = () => {
+    if (!settings.autoKeyboard || !isTouch) return;
+    setTimeout(() => { if (input && keyboard && (input.hostCursorIsText() || input.caret.active)) keyboard.showSoft(true); }, 350);
+  };
   keyboard = new KeyboardController({
     ime: $('#imeInput'), keybar: $('#keybar'), row1: $('#kbRow1'), rowF: $('#kbRowF'), send: a => session?.send(a),
     shortcuts: {
@@ -318,17 +328,28 @@ async function connect(h) {
       KeyZ: () => (input.locked ? input.unlockPointer() : input.lockPointer()),
     },
   });
+  keyboard.onVisibility = () => requestAnimationFrame(updateInset);
 
   session.addEventListener('open', () => {
     setConn('', '', false);
     input.attach(); keyboard.attach();
     $('#stream').focus();
     input.setMode(settings.touchMode);
-    if (isTouch) toast(settings.touchMode === 'touchpad' ? 'Chạm 3 ngón hoặc kéo thanh nhỏ phía trên để mở công cụ' : 'Kéo thanh nhỏ phía trên để mở công cụ', 3500);
+    if (isTouch) toast('Chạm nút tròn ☰ ở cạnh màn hình để mở menu (giữ và kéo để đổi chỗ)', 3500);
     requestWakeLock();
   });
   session.addEventListener('hello', e => onHello(e.detail));
   session.addEventListener('cur', e => input.onCursor(e.detail));
+  let prevCaret = false;
+  session.addEventListener('caret', e => {
+    const active = !!e.detail[0];
+    input.onCaret(e.detail);
+    if (settings.autoKeyboard && isTouch && keyboard) {
+      if (active && !prevCaret && performance.now() - input.lastTapTime < 2500) keyboard.showSoft(true);
+      if (!active && keyboard.autoShown) keyboard.hideSoft();
+    }
+    prevCaret = active;
+  });
   session.addEventListener('shape', e => input.onShape(e.detail));
   session.addEventListener('stats', e => { session.hostStats = e.detail; });
   session.addEventListener('clientstats', () => renderStats());
@@ -423,6 +444,58 @@ function doEndSession(reason) {
   renderHome();
 }
 
+// ---------- Bàn phím ảo: đẩy khung hình lên thay vì thu nhỏ ----------
+let nativeIme = null; // chiều cao bàn phím do app Android báo (px CSS)
+function vvInset() {
+  const vv = window.visualViewport;
+  return vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+}
+function updateInset() {
+  if (!input) return;
+  const kbOpen = keyboard?.isOpen();
+  const ime = kbOpen ? (nativeIme ?? vvInset()) : 0;
+  $('#keybar').style.bottom = ime + 'px';
+  input.setBottomInset(kbOpen ? ime + $('#keybar').offsetHeight : 0);
+}
+window.tdIme = px => {
+  const was = nativeIme || 0;
+  nativeIme = px;
+  // Người dùng tự đóng bàn phím (nút Back/mũi tên xuống) → ẩn luôn thanh phím
+  if (was > 0 && px === 0 && keyboard?.isOpen()) keyboard.hideSoft();
+  updateInset();
+};
+window.visualViewport?.addEventListener('resize', () => { if (nativeIme == null) updateInset(); });
+
+// ---------- Nút nổi (FAB): chạm = mở menu, giữ-kéo = di chuyển ----------
+(() => {
+  const fab = $('#fab');
+  const pos = api.LS.get('td.fab', null);
+  const place = (x, y) => {
+    const W = window.innerWidth, H = window.innerHeight;
+    x = Math.min(Math.max(x, 0.02), 0.98); y = Math.min(Math.max(y, 0.04), 0.96);
+    fab.style.left = (x * W - 23) + 'px'; fab.style.top = (y * H - 23) + 'px'; fab.style.right = 'auto';
+    fab.dataset.x = x; fab.dataset.y = y;
+  };
+  if (pos) place(pos.x, pos.y);
+  window.addEventListener('resize', () => { if (fab.dataset.x) place(+fab.dataset.x, +fab.dataset.y); });
+  let st = null;
+  fab.addEventListener('pointerdown', e => { e.preventDefault(); e.stopPropagation(); fab.setPointerCapture(e.pointerId); st = { x: e.clientX, y: e.clientY, drag: false }; });
+  fab.addEventListener('pointermove', e => {
+    if (!st) return;
+    if (!st.drag && Math.hypot(e.clientX - st.x, e.clientY - st.y) > 8) { st.drag = true; fab.classList.add('dragging'); }
+    if (st.drag) place(e.clientX / window.innerWidth, e.clientY / window.innerHeight);
+  });
+  fab.addEventListener('pointerup', e => {
+    e.stopPropagation();
+    if (st?.drag) api.LS.set('td.fab', { x: +fab.dataset.x, y: +fab.dataset.y });
+    else toggleToolbar();
+    fab.classList.remove('dragging'); st = null;
+  });
+})();
+
+$('#tbZoomIn').onclick = () => { const z = input?.zoomBy(1.5); if (z) $('#tbZoomLbl').textContent = z.toFixed(1) + '×'; };
+$('#tbZoomOut').onclick = () => { const z = input?.zoomBy(1 / 1.5); if (z) $('#tbZoomLbl').textContent = z <= 1 ? 'Phóng to' : z.toFixed(1) + '×'; };
+
 // ---------- Thanh công cụ ----------
 function toggleToolbar(force) {
   const tb = $('#toolbar');
@@ -439,7 +512,7 @@ $('#stage').addEventListener('pointerdown', () => { if (!$('#toolbar').classList
 $('#tbExit').onclick = () => endSession();
 $('#tbStats').onclick = () => toggleStats();
 $('#tbFull').onclick = () => toggleFullscreen();
-$('#tbKeyboard').onclick = () => { keyboard?.toggleSoft(); toggleToolbar(false); };
+$('#tbKeyboard').onclick = () => { toggleToolbar(false); keyboard?.toggleSoft(); };
 $('#tbLock').onclick = () => { toggleToolbar(false); input?.locked ? input.unlockPointer() : input?.lockPointer(); };
 $('#tbMode').onclick = () => {
   settings.touchMode = settings.touchMode === 'touchpad' ? 'touch' : 'touchpad'; saveSettings();
@@ -452,11 +525,12 @@ $('#btnCancelConn').onclick = () => endSession();
 
 function qualitySheet() {
   toggleToolbar(false);
-  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate };
+  const s = { fps: hello?.fps || settings.fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, resolution: settings.resolution, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor };
   const apply = () => {
     const [maxW, maxH] = resolutionLimit(s.resolution);
-    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate }]);
-    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate }); saveSettings();
+    session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor }]);
+    Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor }); saveSettings();
+    input?.renderCursor();
     toast('Đang áp dụng…', 1500);
   };
   openSheet(`
@@ -465,13 +539,14 @@ function qualitySheet() {
     <div class="field"><label>Khung hình/giây</label>${seg('fps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [144, '144']], s.fps)}</div>
     <div class="field"><label>Độ phân giải</label>${seg('resolution', [['native', 'Gốc'], ['fit', 'Vừa máy này'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p']], s.resolution)}</div>
     <div class="field"><label>Bitrate</label><div class="range-row"><input type="range" min="2000" max="150000" step="1000" value="${s.kbps}"><output>${fmtMbps(s.kbps)}</output></div></div>
-    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn</small></span><input type="checkbox" ${s.colorAccurate ? 'checked' : ''}></label>
+    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn</small></span><input type="checkbox" data-k="colorAccurate" ${s.colorAccurate ? 'checked' : ''}></label>
+    <label class="switch"><span>Vẽ con trỏ chuột vào hình<small>Dùng nếu con trỏ không hiện hoặc lệch</small></span><input type="checkbox" data-k="drawCursor" ${s.drawCursor ? 'checked' : ''}></label>
     <div class="sheet-actions"><button class="btn ghost" data-close>Đóng</button><button class="btn" data-apply>Áp dụng</button></div>`,
   (sh, close) => {
     bindSegs(sh, (k, v) => { s[k] = v; });
     const r = sh.querySelector('input[type=range]');
     r.oninput = () => { s.kbps = +r.value; r.nextElementSibling.textContent = fmtMbps(s.kbps); };
-    sh.querySelector('input[type=checkbox]').onchange = e => { s.colorAccurate = e.target.checked; };
+    sh.querySelectorAll('input[data-k]').forEach(c => c.onchange = e => { s[c.dataset.k] = e.target.checked; });
     sh.querySelector('[data-close]').onclick = () => close();
     sh.querySelector('[data-apply]').onclick = () => { apply(); close(); };
   });

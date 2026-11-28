@@ -1,6 +1,7 @@
 package com.taildesk.client
 
 import android.annotation.SuppressLint
+import android.content.Context
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Build
@@ -10,6 +11,7 @@ import android.view.KeyEvent
 import android.view.MotionEvent
 import android.view.View
 import android.view.WindowManager
+import android.view.inputmethod.InputMethodManager
 import android.webkit.ConsoleMessage
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
@@ -58,12 +60,24 @@ class MainActivity : ComponentActivity() {
         root.addView(web, FrameLayout.LayoutParams(FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT))
         setContentView(root)
 
-        // Đẩy nội dung lên khi bàn phím ảo hiện (giữ thanh phím đặc biệt ngay trên bàn phím).
+        // Android 11+: bàn phím ảo phủ lên trên, không làm co khung hình; giao diện tự đẩy hình lên.
+        // Android cũ hơn không báo được chiều cao bàn phím nên vẫn co cửa sổ như trước.
+        @Suppress("DEPRECATION")
+        window.setSoftInputMode(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) WindowManager.LayoutParams.SOFT_INPUT_ADJUST_NOTHING
+            else WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+        )
         ViewCompat.setOnApplyWindowInsetsListener(root) { v, insets ->
             val ime = insets.getInsets(WindowInsetsCompat.Type.ime())
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
-            val bottom = if (ime.bottom > 0) ime.bottom else if (streaming) 0 else bars.bottom
-            v.setPadding(0, if (streaming) 0 else bars.top, 0, bottom)
+            if (streaming) {
+                v.setPadding(0, 0, 0, 0)
+                val density = resources.displayMetrics.density
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) js("window.tdIme && tdIme(${(ime.bottom / density).toInt()})")
+            } else {
+                // Màn hình chính: chừa chỗ cho thanh hệ thống và bàn phím (để ô nhập địa chỉ/PIN không bị che).
+                v.setPadding(0, bars.top, 0, maxOf(ime.bottom, bars.bottom))
+            }
             insets
         }
 
@@ -213,6 +227,15 @@ class MainActivity : ComponentActivity() {
         }
         @JavascriptInterface fun releasePointerCapture() = runOnUiThread { releaseCapture() }
         @JavascriptInterface fun hasMouse(): Boolean = this@MainActivity.hasMouse()
+        @JavascriptInterface fun showKeyboard() = runOnUiThread {
+            web.requestFocus()
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.showSoftInput(web, InputMethodManager.SHOW_IMPLICIT)
+        }
+        @JavascriptInterface fun hideKeyboard() = runOnUiThread {
+            val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
+            imm.hideSoftInputFromWindow(web.windowToken, 0)
+        }
         @JavascriptInterface fun platform(): String =
             if (packageManager.hasSystemFeature("org.chromium.arc") || packageManager.hasSystemFeature("org.chromium.arc.device_management")) "chromeos" else "android"
     }

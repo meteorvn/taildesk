@@ -38,7 +38,10 @@ export class InputController {
     this.locked = false;
     this.pendingMove = null;
     this.wheelAcc = { x: 0, y: 0 };
-    this.lastInputType = 'mouse';
+    this.lastInputType = settings.isTouch ? 'touch' : 'mouse';
+    this.bottomInset = 0;          // phần màn hình bị bàn phím ảo + thanh phím che
+    this.caret = { active: false, x: 0.5, y: 0.5 };
+    this.lastTapTime = 0;
     this.cursorImg = document.createElement('img');
     cursorEl.appendChild(this.cursorImg);
     this._h = {};
@@ -68,21 +71,50 @@ export class InputController {
   applyView() {
     const W = this.stage.clientWidth, H = this.stage.clientHeight;
     this.zoom = clamp(this.zoom, 1, 6);
-    if (this.zoom === 1) { this.tx = 0; this.ty = 0; }
+    if (this.zoom === 1) this.tx = 0;
     this.tx = clamp(this.tx, W - W * this.zoom, 0);
-    this.ty = clamp(this.ty, H - H * this.zoom, 0);
+    // Khi bàn phím đang mở: cho phép đẩy hình lên để phần bị che lộ ra phía trên bàn phím.
+    this.ty = clamp(this.ty, H - H * this.zoom - this.bottomInset, 0);
     this.viewport.style.transform = `translate(${this.tx}px, ${this.ty}px) scale(${this.zoom})`;
     this.renderCursor();
   }
   resetView() { this.zoom = 1; this.applyView(); }
 
+  // Phóng to/thu nhỏ quanh vị trí con trỏ chuột.
+  zoomBy(f) {
+    const p = this.lastInputType === 'touch' && this.mode === 'touchpad' ? this.pred : this.host;
+    const lr = this.localRect();
+    const cx = lr.left + p.x * lr.width, cy = lr.top + p.y * lr.height; // toạ độ nội bộ
+    const sx = cx * this.zoom + this.tx, sy = cy * this.zoom + this.ty;  // vị trí trên màn hình
+    const z = clamp(+(this.zoom * f).toFixed(2), 1, 6);
+    this.zoom = z; this.tx = sx - cx * z; this.ty = sy - cy * z;
+    this.applyView();
+    this.followCursor(p.x, p.y);
+    this.showHint(z === 1 ? 'Kích thước gốc' : `Thu phóng ${z.toFixed(1)}×`, 700);
+    return z;
+  }
+
+  // Bàn phím ảo mở/đóng: đẩy khung hình để chỗ đang gõ (hoặc con trỏ) nằm trên bàn phím.
+  setBottomInset(px) {
+    this.bottomInset = Math.max(0, px | 0);
+    if (this.bottomInset > 0) {
+      const p = this.caret.active ? this.caret : (this.lastInputType === 'touch' && this.mode === 'touchpad' ? this.pred : this.host);
+      this.followCursor(p.x, p.y, 90);
+    }
+    this.applyView();
+  }
+  onCaret([active, x, y, h]) {
+    this.caret = { active, x: (x) / this.mon.w, y: (y + (h || 16)) / this.mon.h };
+    if (active && this.bottomInset > 0) this.followCursor(this.caret.x, this.caret.y, 90);
+  }
+
   // Khi phóng to, tự trượt khung nhìn để con trỏ luôn nằm trong màn hình.
-  followCursor(nx, ny) {
-    if (this.zoom <= 1) return;
+  followCursor(nx, ny, margin = 60) {
+    if (this.zoom <= 1 && this.bottomInset <= 0) return;
     const lr = this.localRect();
     const px = (lr.left + nx * lr.width) * this.zoom + this.tx;
     const py = (lr.top + ny * lr.height) * this.zoom + this.ty;
-    const W = this.stage.clientWidth, H = this.stage.clientHeight, m = 60;
+    const W = this.stage.clientWidth, H = this.stage.clientHeight - this.bottomInset, m = margin;
     if (px < m) this.tx += m - px; else if (px > W - m) this.tx -= px - (W - m);
     if (py < m) this.ty += m - py; else if (py > H - m) this.ty -= py - (H - m);
     this.applyView();
@@ -101,6 +133,7 @@ export class InputController {
     if (changed) this.updateLocalCursorStyle();
     this.renderCursor();
   }
+  hostCursorIsText() { return this.shapes[this.host.id]?.css === 'text'; }
   shape() {
     const s = this.shapes[this.host.id];
     if (!s) return BUILTIN.default;
@@ -118,7 +151,7 @@ export class InputController {
     else this.stage.style.cursor = `url("${s.png}") ${s.hx} ${s.hy}, default`;
   }
   renderCursor() {
-    const overlay = this.lastInputType !== 'mouse' || this.locked;
+    const overlay = (this.lastInputType !== 'mouse' || this.locked) && !this.settings.drawCursor;
     if (!overlay || !this.host.visible) { this.cursorEl.style.display = 'none'; return; }
     const useLocalPred = this.lastInputType === 'touch' && this.mode === 'touchpad';
     const p = useLocalPred ? this.pred : this.host;
@@ -207,6 +240,7 @@ export class InputController {
     try { this.stage.setPointerCapture(e.pointerId); } catch {}
     if (!this.locked) { const p = this.toNorm(e.clientX, e.clientY); this.moveAbs(p.x, p.y); }
     this.button(e.button, true);
+    this.lastTapTime = now();
   }
   pointerMove(e) {
     if (e.pointerType === 'pen') return this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover');
@@ -341,10 +375,14 @@ export class InputController {
       const m = { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 };
       const g = this.g2;
       if (!g.kind) {
-        if (Math.abs(d - g.d0) > g.d0 * 0.18 + 10) g.kind = 'pinch';
+        if (Math.abs(d - g.d0) > g.d0 * 0.12 + 8) g.kind = 'pinch';
         else if (Math.hypot(m.x - g.m0.x, m.y - g.m0.y) > 12) g.kind = this.zoom > 1.01 && !this.settings.scrollWhenZoomed ? 'pan' : 'scroll';
         else return;
         if (this.g) this.g.done = true;
+      }
+      if (g.kind !== 'pinch' && Math.abs(d - g.d0) > g.d0 * 0.3 + 14) {
+        // Ngón tay vừa cuộn vừa chụm: chuyển sang thu phóng
+        Object.assign(g, { kind: 'pinch', d0: d, m0: m, z0: this.zoom, tx0: this.tx, ty0: this.ty });
       }
       const sr = this.stage.getBoundingClientRect();
       if (g.kind === 'pinch') {
@@ -388,6 +426,7 @@ export class InputController {
         this.click(2); this.showHint('Chuột phải');
       } else if (g.maxN === 3) { this.onToggleToolbar?.(); }
       else if (g.maxN === 1) {
+        this.lastTapTime = now(); this.onTap?.();
         if (this.mode === 'touch') { const p = this.toNorm(t.x, t.y); this.moveAbs(p.x, p.y); this.host.x = p.x; this.host.y = p.y; this.click(0); }
         else {
           // Touchpad: chạm = nhấp trái (chờ 200ms để phân biệt với chạm-đúp-giữ để kéo)
@@ -490,13 +529,26 @@ export class KeyboardController {
     for (const c of [...codes].reverse()) this.send(['k', c, 0]);
   }
 
-  showSoft() {
+  isOpen() { return !this.keybar.classList.contains('hidden'); }
+  showSoft(auto = false) {
+    if (this.isOpen()) return;
+    this.autoShown = auto;
     this.keybar.classList.remove('hidden');
     this.ime.value = ''; this.prev = '';
     this.ime.focus({ preventScroll: true });
+    window.TailDeskNative?.showKeyboard?.();
+    this.onVisibility?.(true);
   }
-  hideSoft() { this.keybar.classList.add('hidden'); this.ime.blur(); }
-  toggleSoft() { this.keybar.classList.contains('hidden') ? this.showSoft() : this.hideSoft(); }
+  hideSoft() {
+    if (!this.isOpen()) return;
+    this.autoShown = false;
+    this.keybar.classList.add('hidden');
+    this.rowF.classList.add('hidden');
+    this.ime.blur();
+    window.TailDeskNative?.hideKeyboard?.();
+    this.onVisibility?.(false);
+  }
+  toggleSoft() { this.isOpen() ? this.hideSoft() : this.showSoft(); }
 
   buildBar() {
     const mk = (row, label, fn, cls = '') => {
@@ -518,7 +570,8 @@ export class KeyboardController {
     mk(this.row1, 'Task Mgr', () => this.combo(['ControlLeft', 'ShiftLeft', 'Escape']), 'wide');
     mk(this.row1, 'Win+D', () => this.combo(['MetaLeft', 'KeyD']), 'wide');
     mk(this.row1, 'PrtSc', () => this.tap('PrintScreen'));
-    mk(this.row1, 'F1–F12', () => this.rowF.classList.toggle('hidden'), 'wide');
+    mk(this.row1, 'F1–F12', () => { this.rowF.classList.toggle('hidden'); this.onVisibility?.(true); }, 'wide');
+    mk(this.row1, '⌄ Ẩn', () => this.hideSoft(), 'wide');
     for (let i = 1; i <= 12; i++) mk(this.rowF, 'F' + i, () => this.tap('F' + i));
   }
   refreshBar() { for (const [code, b] of Object.entries(this.modBtns)) b.classList.toggle('on', this.sticky.has(code)); }

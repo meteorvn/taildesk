@@ -92,3 +92,9 @@ var keyMap = map[string]Key{
 	"MediaPlayPause": {0x22, true}, "MediaTrackNext": {0x19, true}, "MediaTrackPrevious": {0x10, true},
 	"MediaStop": {0x24, true},
 }
+
+// Caret là con trỏ nhập chữ (dấu | nhấp nháy) của ứng dụng đang dùng trên host.
+type Caret struct {
+	Active  bool
+	X, Y, H int
+}

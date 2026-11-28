@@ -414,12 +414,26 @@ func (s *Session) cursorLoop() {
 	t := time.NewTicker(8 * time.Millisecond)
 	defer t.Stop()
 	var last platform.CursorState
+	var lastCaret platform.Caret
 	lastSent := time.Time{}
+	tick := 0
 	for {
 		select {
 		case <-s.ctx.Done():
 			return
 		case <-t.C:
+		}
+		tick++
+		// Khoảng 100 ms một lần: báo client khi người dùng đang ở ô nhập chữ (để tự hiện bàn phím).
+		if tick%12 == 0 {
+			cr := platform.GetCaret()
+			if cr.Active != lastCaret.Active || (cr.Active && (abs(cr.X-lastCaret.X) > 4 || abs(cr.Y-lastCaret.Y) > 4)) {
+				s.mu.Lock()
+				mon := s.mon
+				s.mu.Unlock()
+				s.send("caret", []any{cr.Active, cr.X - mon.X, cr.Y - mon.Y, cr.H})
+				lastCaret = cr
+			}
 		}
 		c := platform.GetCursor()
 		if c == last && time.Since(lastSent) < time.Second {
@@ -440,6 +454,13 @@ func (s *Session) cursorLoop() {
 		s.send("cur", []any{c.X - mon.X, c.Y - mon.Y, c.Visible, fmt.Sprint(c.Handle)})
 		last, lastSent = c, time.Now()
 	}
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
 }
 
 func num(v any) float64 {
@@ -529,6 +550,7 @@ func (s *Session) handle(data []byte) {
 			s.settings.Mode = q.Mode
 		}
 		s.settings.ColorAccurate = q.ColorAccurate
+		s.settings.DrawCursor = q.DrawCursor
 		s.settings.MaxW, s.settings.MaxH = q.MaxW, q.MaxH
 		s.settings.normalize(s.app.cfg.Get())
 		s.mu.Unlock()

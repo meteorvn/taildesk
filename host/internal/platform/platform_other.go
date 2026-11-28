@@ -78,3 +78,5 @@ func OpenAppWindow(string)      {}
 
 func ConfigureCmd(*exec.Cmd) {}
 func AttachKillJob(int)      {}
+
+func GetCaret() Caret { return Caret{} }

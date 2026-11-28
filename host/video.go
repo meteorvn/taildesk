@@ -30,6 +30,7 @@ type StreamSettings struct {
 	MaxH          int      `json:"maxH"`
 	Audio         bool     `json:"audio"`
 	ColorAccurate bool     `json:"colorAccurate"` // chuyển màu BT.709 bằng CPU, chính xác nhất cho đồ hoạ
+	DrawCursor    bool     `json:"drawCursor"`    // vẽ con trỏ chuột thẳng vào hình (thay cho con trỏ do client vẽ)
 }
 
 func (s *StreamSettings) normalize(cfg Config) {
@@ -112,7 +113,11 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 	w, h, scaled := targetSize(mon, s)
 	args := []string{"-hide_banner", "-nostdin", "-loglevel", "warning",
 		"-init_hw_device", fmt.Sprintf("d3d11va=d3d:%d", mon.Adapter), "-filter_hw_device", "d3d"}
-	graph := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=0:dup_frames=1", mon.Output, s.FPS)
+	draw := 0
+	if s.DrawCursor {
+		draw = 1
+	}
+	graph := fmt.Sprintf("ddagrab=output_idx=%d:framerate=%d:draw_mouse=%d:dup_frames=1", mon.Output, s.FPS, draw)
 
 	switch {
 	case a.ZeroCopy && a.Enc.Vendor == "intel":
