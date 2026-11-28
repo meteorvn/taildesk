@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.1.0';
+const VERSION = '1.2.0';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,13 +15,21 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', gamepad: true,
+  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', gamepad: true, displayMode: 'ask',
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
 // Chống xé hình: "auto" bật khi bitrate thấp (≤ 10 Mbps)
 const smoothOn = (mode = settings.smooth, kbps = settings.kbps) => mode === 'on' || (mode === 'auto' && kbps <= 10000);
 const AUDIO_OUT = [['client', '📱 Thiết bị này'], ['host', '🖥️ Máy tính'], ['both', 'Cả hai']];
+
+// Độ phân giải thật của màn hình thiết bị (điểm ảnh vật lý, số chẵn; thiết bị cảm ứng tính theo chiều ngang).
+function clientScreen() {
+  const dpr = window.devicePixelRatio || 1;
+  let w = Math.round(screen.width * dpr), h = Math.round(screen.height * dpr);
+  if (isTouch && h > w) [w, h] = [h, w];
+  return [w & ~1, h & ~1];
+}
 
 function resolutionLimit(r) {
   const dpr = window.devicePixelRatio || 1;
@@ -123,7 +131,7 @@ async function probeCard(h, card) {
     meta.innerHTML = chips.join('');
     if (i.name && i.name !== h.name && !h.customName) { h.name = i.name; card.querySelector('.hc-name').lastChild.textContent = i.name; api.saveHost(h).catch(() => {}); }
   } catch (e) {
-    meta.innerHTML = `<span class="chip off">Không trực tuyến</span>`;
+    meta.innerHTML = `<span class="chip off" title="${esc(e.message)}">Không trực tuyến</span>`;
   }
 }
 
@@ -228,6 +236,8 @@ async function settingsSheet() {
     </div>
     <div class="field"><label>Bitrate</label><div class="range-row"><input type="range" name="kbps" min="2000" max="150000" step="1000" value="${settings.kbps}"><output>${fmtMbps(settings.kbps)}</output></div>
       <div class="hint">Gợi ý: Wi‑Fi 5 GHz 20–50 Mbps · cáp LAN 50–150 Mbps · Tailscale qua Internet 5–15 Mbps.</div></div>
+    <div class="field"><label>Khi kết nối</label>${seg('displayMode', [['ask', 'Hỏi mỗi lần'], ['clone', 'Xem màn hình PC'], ['extend', 'Thêm màn hình phụ']], settings.displayMode)}
+      <div class="hint">Thêm màn hình phụ: máy tính tạo một màn hình ảo đúng độ phân giải của thiết bị này và gỡ đi khi ngắt kết nối. Cần cài mục “Màn hình ảo” trên máy tính.</div></div>
     <div class="field"><label>Cảm ứng điều khiển như</label>${seg('touchMode', [['touchpad', 'Touchpad laptop'], ['touch', 'Màn hình cảm ứng']], settings.touchMode)}</div>
     <div class="field"><label>Bút stylus</label>${seg('penMode', [['ink', 'Bút (lực nhấn, nghiêng)'], ['mouse', 'Như chuột']], settings.penMode)}
       <div class="hint">“Bút” dùng Windows Ink: có lực nhấn cho Photoshop, Krita, Clip Studio, OneNote…</div></div>
@@ -322,12 +332,33 @@ async function connect(h) {
   }
   if (!inf.codecs?.length) return endSession('Máy host chưa sẵn sàng bộ mã hoá video. Mở TailDesk trên máy tính để kiểm tra.');
 
-  const [maxW, maxH] = resolutionLimit(settings.resolution);
+  // Xem màn hình có sẵn của PC, hay thêm một màn hình phụ ảo đúng độ phân giải của thiết bị này?
+  let display = 'clone';
+  if (inf.virtualDisplay) {
+    display = settings.displayMode;
+    if (display === 'ask') {
+      display = await openSheet(`<h2>Kết nối tới ${esc(inf.name)}</h2><p class="sub">Bạn muốn dùng thiết bị này thế nào?</p>
+        <div class="menu-list">
+          <button data-v="clone">🖥️ <span><b>Xem màn hình của máy tính</b><br><small style="color:var(--muted)">Thấy và điều khiển đúng màn hình đang có</small></span></button>
+          <button data-v="extend">➕ <span><b>Thêm màn hình phụ</b><br><small style="color:var(--muted)">Thiết bị này thành màn hình mở rộng ${clientScreen().join('×')}, tự gỡ khi ngắt kết nối</small></span></button>
+        </div>
+        <label class="switch" style="margin-top:10px"><span>Nhớ lựa chọn này</span><input type="checkbox" id="rememberDisp"></label>`,
+      (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => {
+        if (sh.querySelector('#rememberDisp').checked) { settings.displayMode = b.dataset.v; saveSettings(); }
+        close(b.dataset.v);
+      }));
+      if (!display) return endSession();
+    }
+  } else if (settings.displayMode === 'extend') {
+    toast('Máy tính chưa cài màn hình ảo nên sẽ xem màn hình có sẵn. Chạy lại bộ cài TailDesk và chọn mục “Màn hình ảo”.', 5000);
+  }
+  const [clientW, clientH] = clientScreen();
+  const [maxW, maxH] = display === 'extend' ? [0, 0] : resolutionLimit(settings.resolution);
   const video = $('#video');
   const audio = settings.audioOut !== 'host';
   const audioEl = $('#audio');
   video.muted = true; audioEl.muted = false;
-  session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH });
+  session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
   input = new InputController({
@@ -576,6 +607,7 @@ function onMediaInfo(m) {
   if (m.camera) toast(m.camera === 'ok' ? '📷 Camera đang được dùng làm camera ảo “DirectShow Softcam” trên máy tính' : 'Camera ảo: ' + m.camera, 4500);
   if (m.mic) toast(m.mic.startsWith('ok:') ? '🎤 Micro đang phát vào máy tính. Trong ứng dụng, chọn micro “CABLE Output”.' : 'Micro ảo: ' + m.mic, 5000);
   if (m.gamepad && m.gamepad !== 'ok') toast('Tay cầm: ' + m.gamepad, 5000);
+  if (m.display) toast(m.display.startsWith('ok:') ? `➕ Đã thêm màn hình phụ ${m.display.slice(3)}. Kéo cửa sổ trên máy tính sang màn hình này để dùng.` : 'Không thêm được màn hình phụ, đang xem màn hình có sẵn. ' + m.display, 6000);
 }
 $('#tbCam').onclick = () => toggleMedia('cam');
 $('#tbMic').onclick = () => toggleMedia('mic');

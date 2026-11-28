@@ -19,7 +19,7 @@ android {
         minSdk = 24
         targetSdk = 35
         versionCode = (System.getenv("TAILDESK_BUILD") ?: "1").toInt()
-        versionName = System.getenv("TAILDESK_VERSION") ?: "1.1.0"
+        versionName = System.getenv("TAILDESK_VERSION") ?: "1.2.0"
     }
 
     val ksPath = System.getenv("ANDROID_KEYSTORE_FILE")

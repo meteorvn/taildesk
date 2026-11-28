@@ -1,5 +1,5 @@
 // Service worker: lưu giao diện để mở nhanh và cài được như ứng dụng (PWA) trên Chromebook/Android.
-const CACHE = 'taildesk-v1.1.1';
+const CACHE = 'taildesk-v1.2.0';
 const ASSETS = ['./', 'index.html', 'app.css', 'js/app.js', 'js/api.js', 'js/session.js', 'js/input.js', 'js/gamepad.js',
   'manifest.webmanifest', 'icons/icon.svg', 'icons/icon-192.png', 'icons/icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(ASSETS))); self.skipWaiting(); });

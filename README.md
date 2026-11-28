@@ -34,6 +34,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
   - *Chế độ game* khoá chuột và gửi chuyển động tương đối, phù hợp game bắn súng.
 - **Bàn phím**: dùng scan code nên phím chạy được trong game. Gõ tiếng Việt từ bàn phím ảo (Telex/VNI) được. Có thanh phím Esc/Tab/Ctrl/Alt/Win/F1–F12/Alt+Tab/Task Manager.
 - **Clipboard** văn bản chép qua lại hai chiều.
+- **Thêm màn hình phụ**: khi kết nối, chọn xem màn hình có sẵn hoặc thêm một màn hình ảo đúng độ phân giải của thiết bị. Màn hình ảo tự gỡ khi ngắt kết nối (cần mục "Màn hình ảo" trong bộ cài, dùng Parsec Virtual Display Driver).
 - **PC điều khiển PC**: TailDesk trên Windows có sẵn cửa sổ **Kết nối tới máy khác** (menu Start, biểu tượng khay hệ thống hoặc nút trong bảng điều khiển). Cửa sổ này là một phần của ứng dụng, có hồ sơ riêng, không cần mở bản web hay NAS. Bật Toàn màn hình để gửi cả phím Windows và Alt+Tab sang máy kia.
 - **Dùng làm màn hình phụ**: hiện con trỏ thật của máy tính ngay trong hình; chuột máy tính chỉ bị điều khiển khi thiết bị thật sự gửi thao tác.
 - **Chống xé/vỡ hình khi mạng yếu**: bộ đệm mã hoá lớn hơn và bộ đệm hiển thị khoảng 80 ms. Tự bật khi bitrate ≤ 10 Mbps.

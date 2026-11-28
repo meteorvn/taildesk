@@ -109,3 +109,9 @@ func PlayToDevice(ctx context.Context, names []string, ready func(AudioFormat, s
 	return errUnsupported
 }
 func SetSpeakerMute(bool) (bool, error) { return false, errUnsupported }
+
+type VirtualDisplay struct{ Device string }
+
+func VirtualDisplayAvailable() bool                           { return false }
+func AddVirtualDisplay(w, h, hz int) (*VirtualDisplay, error) { return nil, errUnsupported }
+func (*VirtualDisplay) Remove()                               {}

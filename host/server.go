@@ -161,6 +161,7 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 		}
 		resp["busy"] = len(a.Sessions()) > 0
 		resp["pen"] = platform.PenSupported()
+		resp["virtualDisplay"] = platform.VirtualDisplayAvailable()
 		resp["defaults"] = map[string]any{"fps": cfg.DefaultFPS, "kbps": cfg.DefaultKbps, "mode": cfg.DefaultMode, "audio": cfg.Audio}
 	}
 	writeJSON(w, 200, resp)

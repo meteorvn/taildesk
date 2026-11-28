@@ -50,6 +50,8 @@ type Session struct {
 	sentShapes map[uintptr]bool
 	openOnce   sync.Once
 	closeOnce  sync.Once
+	vdisplay   *platform.VirtualDisplay // màn hình phụ ảo của phiên này (rút khi ngắt kết nối)
+	displayMsg string
 	startOnce  sync.Once
 	opened     chan struct{} // đóng khi kênh điều khiển đã mở
 	videoUp    atomic.Bool   // encoder đã chạy được ít nhất một lần
@@ -197,6 +199,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	fail := func(err error) (*Session, *webrtc.SessionDescription, error) {
 		sess.Close("lỗi khởi tạo")
 		return nil, nil, err
+	}
+	if s.Display == "extend" {
+		sess.addVirtualDisplay()
 	}
 
 	mime := map[string]string{"h264": webrtc.MimeTypeH264, "h265": "video/H265", "av1": "video/AV1"}[s.Codec]
@@ -469,6 +474,9 @@ func (s *Session) onOpen() {
 	close(s.opened)
 	s.updatePlayoutID()
 	s.sendMonitors()
+	if s.displayMsg != "" {
+		s.send("mediainfo", map[string]string{"display": s.displayMsg})
+	}
 	s.app.notify("TailDesk", s.Caller.Name+" đã kết nối")
 	go s.cursorLoop()
 }
@@ -686,6 +694,7 @@ func (s *Session) close(reason string) {
 	s.send("bye", reason)
 	s.cancel()
 	s.inj.ReleaseAll()
+	s.vdisplay.Remove()
 	s.mu.Lock()
 	pads, cam, muted, prev := s.pads, s.cam, s.mutedHost, s.prevMute
 	s.pads, s.cam, s.mutedHost = nil, nil, false
@@ -801,4 +810,38 @@ func (s *Session) firstStart() {
 	case <-time.After(3 * time.Second):
 	}
 	s.Close(err.Error())
+}
+
+// addVirtualDisplay cắm một màn hình phụ ảo đúng độ phân giải của thiết bị và chuyển phiên sang màn hình đó.
+// Nếu không tạo được thì phiên tiếp tục ở chế độ xem màn hình có sẵn.
+func (s *Session) addVirtualDisplay() {
+	w, h := s.settings.ClientW&^1, s.settings.ClientH&^1
+	if w < 640 || h < 480 || w > 3840 || h > 2160 {
+		w, h = 1920, 1080
+	}
+	hz := 60
+	if s.settings.FPS > 60 {
+		hz = s.settings.FPS
+	}
+	vd, err := platform.AddVirtualDisplay(w, h, hz)
+	if err != nil {
+		s.app.logf("Màn hình phụ: %v", err)
+		s.displayMsg = err.Error()
+		return
+	}
+	s.vdisplay = vd
+	ms, err := platform.ListMonitors()
+	if err != nil {
+		return
+	}
+	for i, m := range ms {
+		if m.Device == vd.Device {
+			m.Name = "Màn hình phụ (ảo)"
+			ms[i] = m
+			s.monitors, s.mon, s.settings.Monitor = ms, m, i
+			s.settings.MaxW, s.settings.MaxH = 0, 0 // truyền đúng độ phân giải của màn hình ảo
+			s.displayMsg = fmt.Sprintf("ok:%d×%d", m.W, m.H)
+			s.app.logf("Đã thêm màn hình phụ %d×%d cho %s", m.W, m.H, s.Caller.Name)
+		}
+	}
 }

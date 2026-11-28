@@ -69,10 +69,18 @@ export async function removeHost(h) {
 // ---------- Gọi API của host ----------
 function hostPart(a) { return a.includes(':') && !a.startsWith('[') ? `[${a}]` : a; }
 
-export function baseURL(h) {
-  if (env.mode === 'nas') return `proxy/${encodeURIComponent(h.id)}`;
-  return `http://${hostPart(h.address)}:${h.port || 41990}`;
+// Đường tới máy host. Bản web trên NAS thử gọi THẲNG từ trình duyệt trước (giống app Android),
+// vì NAS thường không tự đi được tới địa chỉ Tailscale 100.x; không được thì mới nhờ NAS chuyển tiếp.
+// Trang HTTPS không gọi thẳng http được nên chỉ dùng đường qua NAS.
+const route = {}; // h.id → 'direct' | 'proxy' (đường đã chạy được)
+function routes(h) {
+  const direct = ['direct', `http://${hostPart(h.address)}:${h.port || 41990}`];
+  if (env.mode !== 'nas') return [direct];
+  const proxy = ['proxy', `proxy/${encodeURIComponent(h.id)}`];
+  if (location.protocol !== 'http:') return [proxy];
+  return route[h.id] === 'proxy' ? [proxy, direct] : [direct, proxy];
 }
+export const routeOf = h => route[h.id] || '';
 
 const tokKey = h => 'td.tok.' + (LS.get('td.hid.' + h.id, '') || h.id);
 export const getToken = h => LS.get(tokKey(h), '');
@@ -80,6 +88,27 @@ export const setToken = (h, t) => LS.set(tokKey(h), t);
 export const forgetToken = h => LS.del(tokKey(h));
 
 export async function call(h, path, { method = 'GET', body, timeout = 6000 } = {}) {
+  const list = routes(h);
+  let last;
+  for (let i = 0; i < list.length; i++) {
+    const [name, base] = list[i];
+    // Chưa biết đường nào chạy: thử đường đầu nhanh thôi để còn kịp thử đường kia.
+    const tmo = list.length > 1 && !route[h.id] && i === 0 ? Math.min(timeout, 2500) : timeout;
+    try {
+      const j = await callVia(h, base, path, { method, body, timeout: tmo });
+      route[h.id] = name;
+      return j;
+    } catch (e) {
+      last = e;
+      if (!e.offline) { route[h.id] = name; throw e; } // máy có trả lời (ví dụ sai mã PIN) → không thử đường khác
+    }
+  }
+  delete route[h.id];
+  if (env.mode === 'nas' && location.protocol !== 'http:') last.message += ' Trang đang chạy HTTPS nên phải đi qua NAS: hãy dùng địa chỉ LAN của máy tính, hoặc mở trang bằng http://<IP-NAS>:8080.';
+  throw last;
+}
+
+async function callVia(h, base, path, { method, body, timeout }) {
   const ctl = new AbortController();
   const t = setTimeout(() => ctl.abort(), timeout);
   const headers = {};
@@ -87,9 +116,9 @@ export async function call(h, path, { method = 'GET', body, timeout = 6000 } = {
   if (tok) headers.Authorization = 'Bearer ' + tok;
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   try {
-    const r = await fetch(baseURL(h) + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl.signal, cache: 'no-store' });
+    const r = await fetch(base + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), signal: ctl.signal, cache: 'no-store' });
     const j = await r.json().catch(() => ({}));
-    if (!r.ok) { const e = new Error(j.error || `Lỗi ${r.status}`); e.status = r.status; throw e; }
+    if (!r.ok) { const e = new Error(j.error || `Lỗi ${r.status}`); e.status = r.status; e.offline = r.status === 502 || r.status === 504; throw e; }
     return j;
   } catch (e) {
     if (e.name === 'AbortError') { const x = new Error('Máy không phản hồi. Kiểm tra máy đã bật, TailDesk đang chạy và cùng mạng/Tailscale.'); x.offline = true; throw x; }

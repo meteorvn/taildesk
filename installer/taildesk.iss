@@ -5,7 +5,7 @@
 ; =====================================================================
 
 #define AppName      "TailDesk"
-#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.1.0" : GetEnv("TAILDESK_VERSION")
+#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.2.0" : GetEnv("TAILDESK_VERSION")
 #define AppPublisher "TailDesk"
 #define AppExe       "taildesk.exe"
 #define TaskName     "TailDesk Host"
@@ -17,6 +17,7 @@
 #define FFmpegUrls   "ffmpeg-n8.1-latest-win64-gpl-8.1.zip|ffmpeg-n9.0-latest-win64-gpl-9.0.zip|ffmpeg-n8.0-latest-win64-gpl-8.0.zip|ffmpeg-master-latest-win64-gpl.zip"
 #define TailscaleUrl "https://pkgs.tailscale.com/stable/tailscale-setup-latest-amd64.msi"
 #define ViGEmUrl     "https://github.com/nefarius/ViGEmBus/releases/download/v1.22.0/ViGEmBus_1.22.0_x64_x86_arm64.exe"
+#define ParsecVddUrl "https://builds.parsec.app/vdd/parsec-vdd-0.45.0.0.exe"
 #define VBCableBase  "https://download.vb-audio.com/Download_CABLE/"
 #define VBCableZips  "VBCABLE_Driver_Pack45.zip|VBCABLE_Driver_Pack43.zip"
 
@@ -65,6 +66,8 @@ TaskDesktopClient=Tạo biểu tượng "Kết nối tới máy khác" ngoài De
 TaskGamepad=Tay cầm chơi game: cài driver ViGEmBus (tay cầm trên điện thoại thành tay cầm Xbox)
 TaskVCam=Camera ảo: dùng camera của điện thoại/máy tính bảng làm webcam cho máy này
 TaskVMic=Micro ảo: tải và cài VB-CABLE (miễn phí, có hỏi xác nhận cài driver)
+TaskVDisplay=Màn hình ảo: dùng điện thoại/máy tính bảng/PC khác làm màn hình phụ (Parsec Virtual Display Driver)
+StepVDisplay=Đang cài driver màn hình ảo…
 GroupExtra=Tính năng thêm:
 StepGamepad=Đang cài driver tay cầm ViGEmBus…
 StepVMic=Đang cài micro ảo VB-CABLE (hãy bấm "Install" nếu Windows hỏi)…
@@ -88,6 +91,7 @@ Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:Gro
 Name: "desktopclient"; Description: "{cm:TaskDesktopClient}"; GroupDescription: "{cm:GroupOptions}"; Flags: unchecked
 Name: "gamepad"; Description: "{cm:TaskGamepad}"; GroupDescription: "{cm:GroupExtra}"; Check: not ViGEmInstalled
 Name: "vcam"; Description: "{cm:TaskVCam}"; GroupDescription: "{cm:GroupExtra}"
+Name: "vdisplay"; Description: "{cm:TaskVDisplay}"; GroupDescription: "{cm:GroupExtra}"
 Name: "vmic"; Description: "{cm:TaskVMic}"; GroupDescription: "{cm:GroupExtra}"; Flags: unchecked; Check: not VBCableInstalled
 
 [Files]
@@ -227,7 +231,7 @@ begin
 #endif
   // Ưu tiên cài Tailscale bằng winget; chỉ tải MSI khi máy không có winget.
   NeedTsMsi := WizardIsTaskSelected('tailscale') and not FileExists(WingetExe);
-  if not NeedFF and not NeedTsMsi and not WizardIsTaskSelected('gamepad') and not WizardIsTaskSelected('vmic') then Exit;
+  if not NeedFF and not NeedTsMsi and not WizardIsTaskSelected('gamepad') and not WizardIsTaskSelected('vmic') and not WizardIsTaskSelected('vdisplay') then Exit;
 
   DownloadPage.Show;
   try
@@ -254,6 +258,8 @@ begin
       TryDownload('{#TailscaleUrl}', 'tailscale.msi');
     if WizardIsTaskSelected('gamepad') then
       TryDownload('{#ViGEmUrl}', 'vigembus.exe');
+    if WizardIsTaskSelected('vdisplay') then
+      TryDownload('{#ParsecVddUrl}', 'parsec-vdd.exe');
     if WizardIsTaskSelected('vmic') then
     begin
       Urls := '{#VBCableZips}' + '|';
@@ -319,6 +325,12 @@ begin
   end;
   if WizardIsTaskSelected('vcam') and FileExists(ExpandConstant('{app}\softcam.dll')) then
     RunHidden(ExpandConstant('{sys}\regsvr32.exe'), '/s "' + ExpandConstant('{app}\softcam.dll') + '"');
+  F := ExpandConstant('{tmp}\parsec-vdd.exe');
+  if WizardIsTaskSelected('vdisplay') and FileExists(F) then
+  begin
+    WizardForm.StatusLabel.Caption := CustomMessage('StepVDisplay');
+    RunHidden(F, '/S');
+  end;
   F := ExpandConstant('{tmp}\vbcable.zip');
   if WizardIsTaskSelected('vmic') and FileExists(F) then
   begin

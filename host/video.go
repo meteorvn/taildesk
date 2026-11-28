@@ -32,8 +32,11 @@ type StreamSettings struct {
 	ColorAccurate bool     `json:"colorAccurate"` // chuyển màu BT.709 bằng CPU, chính xác nhất cho đồ hoạ
 	DrawCursor    bool     `json:"drawCursor"`    // vẽ con trỏ chuột thẳng vào hình (thay cho con trỏ do client vẽ)
 	Smooth        bool     `json:"smooth"`        // chống vỡ hình khi bitrate thấp: bộ đệm mã hoá lớn hơn một chút
-	ZeroDelay     bool     `json:"zeroDelay"`     // yêu cầu trình duyệt hiển thị ngay (playout-delay = 0)
-	AudioOut      string   `json:"audioOut"`      // client | host | both: âm thanh phát ở đâu
+	Display       string   `json:"display"`       // clone = xem màn hình có sẵn, extend = thêm màn hình phụ ảo
+	ClientW       int      `json:"clientW"`       // độ phân giải màn hình của thiết bị (dùng cho màn hình phụ)
+	ClientH       int      `json:"clientH"`
+	ZeroDelay     bool     `json:"zeroDelay"` // yêu cầu trình duyệt hiển thị ngay (playout-delay = 0)
+	AudioOut      string   `json:"audioOut"`  // client | host | both: âm thanh phát ở đâu
 }
 
 func (s *StreamSettings) normalize(cfg Config) {
