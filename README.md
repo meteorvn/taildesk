@@ -43,6 +43,9 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Âm thanh phát ở**: thiết bị, máy tính hoặc cả hai.
 - **Bản web chạy được cả HTTP lẫn HTTPS trên cùng cổng 41990**: trình duyệt chỉ cho dùng camera, micro, clipboard trên trang https. Mở `https://<địa-chỉ-máy>:41990` (chứng chỉ tự ký, trình duyệt cảnh báo một lần), hoặc bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển để mở bằng tên máy `…ts.net` mà không bị cảnh báo.
 - **Menu “Âm thanh, camera”**: chọn ngay trong phiên việc tiếng phát ở thiết bị, ở máy tính hay cả hai; máy tính dùng micro, camera của nó hay của thiết bị. Khi dùng micro của thiết bị, TailDesk tạm đặt micro ảo làm micro mặc định của Windows và trả lại khi tắt. Menu hiện trạng thái do máy tính báo về (đang nhận hình/tiếng, hay thiếu thành phần nào).
+- **Camera ít trễ**: chọn mức hình gửi đi (360p/540p/720p); máy tính chỉ đưa khung hình mới nhất vào camera ảo nên không dồn trễ.
+- **Bút**: gửi từng điểm ngay khi phần cứng báo (`pointerrawupdate`) và vẽ “vệt bút tức thời” tại chỗ trong lúc chờ nét thật.
+- **Cài bản web thành ứng dụng**: nút “Cài ứng dụng” ở trang chính. **Cài micro ảo** ngay từ bảng điều khiển trên máy tính.
 - **Camera và micro của thiết bị thành camera/micro ảo trên máy tính**: camera hiện tên "DirectShow Softcam" (Zoom, Meet, Discord, OBS). Micro phát vào VB-CABLE, trong ứng dụng chọn micro "CABLE Output".
 - **Bảo mật**:
   - Host chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10). Tường lửa Windows cũng chỉ mở cho các dải này.

@@ -134,7 +134,7 @@ function addrRow(label, value) {
   return `<div class="addr"><div><small>${label}</small><b>${esc(value)}</b></div><button class="copy" data-copy="${esc(value)}">Chép</button></div>`;
 }
 
-let httpsKey = '';
+let httpsKey = '', extraKey = '';
 function render(s) {
   state = s;
   $('#ver').textContent = `Phiên bản ${s.version} · cổng ${s.port}/TCP, ${s.udpPort}/UDP`;
@@ -200,9 +200,15 @@ function render(s) {
   $('#encList').textContent = s.probing ? 'Đang dò…' : (s.encoders || []).map(e => e.name).join(', ') || 'Không có';
   $('#monList').innerHTML = (s.monitors || []).map(m => `${esc(m.name)}: ${m.w}×${m.h}${m.primary ? ' (chính)' : ''} – ${esc(m.gpu)}`).join('<br>') || '–';
   $('#penInfo').textContent = s.pen ? 'Hỗ trợ lực nhấn, độ nghiêng, đầu tẩy' : 'Không hỗ trợ (cần Windows 10 1809 trở lên) – bút sẽ hoạt động như chuột';
-  const ex = s.extras || {};
-  $('#extraInfo').innerHTML = [['camera', 'Camera ảo'], ['mic', 'Micro ảo (VB-CABLE)'], ['gamepad', 'Tay cầm ảo'], ['display', 'Màn hình ảo']]
-    .map(([k, n]) => `${ex[k] ? '✓' : '✗'} ${n}${ex[k] ? '' : ' – chưa cài'}`).join('<br>') + (Object.values(ex).every(Boolean) ? '' : '<br>Muốn thêm: chạy lại bộ cài TailDesk và chọn mục tương ứng.');
+  const ex = s.extras || {}, mi = s.micInstall || {};
+  const exKey = JSON.stringify([ex, mi]);
+  if (exKey !== extraKey) { // chỉ vẽ lại khi đổi, để nút không mất giữa lúc bấm
+    extraKey = exKey;
+    $('#extraInfo').innerHTML = [['camera', 'Camera ảo'], ['mic', 'Micro ảo (VB-CABLE)'], ['gamepad', 'Tay cầm ảo'], ['display', 'Màn hình ảo']]
+      .map(([k, n]) => `${ex[k] ? '✓' : '✗'} ${n}${ex[k] ? '' : ' – chưa cài'}` + (k === 'mic' && !ex.mic && !mi.running ? ' <button class="btn ghost mini" id="btnInstallMic" style="margin-left:6px">Cài ngay</button>' : '')).join('<br>')
+      + (mi.status ? `<br><b>${esc(mi.status)}</b>` : '')
+      + (['camera', 'gamepad', 'display'].every(k => ex[k]) ? '' : '<br>Các mục khác: chạy lại bộ cài TailDesk và chọn mục tương ứng.');
+  }
   $('#ffInfo').textContent = s.ffmpeg.path ? `${s.ffmpeg.version} – ${s.ffmpeg.path}` : 'Không tìm thấy! Hãy chạy lại bộ cài.';
   const logs = $('#logs'); const atBottom = logs.scrollTop + logs.clientHeight >= logs.scrollHeight - 10;
   logs.textContent = (s.logs || []).join('\n');
@@ -217,6 +223,7 @@ document.addEventListener('click', async e => {
   if (b.dataset.copy) { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Đã chép ' + b.dataset.copy); } catch { toast(b.dataset.copy); } }
   if (b.dataset.del && confirm('Gỡ thiết bị này? Thiết bị sẽ phải nhập lại mã PIN.')) { await api('devices/' + b.dataset.del, 'DELETE'); refresh(); }
   if (b.hasAttribute('data-kick')) { await api('kick', 'POST'); refresh(); }
+  if (b.id === 'btnInstallMic') { await api('install-mic', 'POST'); toast('Đang tải và cài micro ảo…'); setTimeout(refresh, 800); }
   if (b.id === 'btnHttps') { await api('https-check', 'POST'); toast('Đang hỏi lại Tailscale…'); setTimeout(refresh, 3000); }
 });
 $('#btnClient').onclick = async () => { try { await api('open-client', 'POST'); } catch (e) { toast(e.message); } };

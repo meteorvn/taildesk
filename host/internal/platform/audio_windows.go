@@ -41,8 +41,11 @@ func (f AudioFormat) FFmpegFormat() string {
 	if f.Float {
 		return "f32le"
 	}
-	if f.Bits == 32 {
+	switch f.Bits {
+	case 32:
 		return "s32le"
+	case 24:
+		return "s24le"
 	}
 	return "s16le"
 }

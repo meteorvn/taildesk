@@ -21,7 +21,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.2.5"
+var Version = "1.2.6"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -49,8 +49,10 @@ type App struct {
 	micMu    sync.Mutex
 	micPrev  *platform.DefaultMic
 	micOwner *Session
-	probing  bool
-	logs     []string
+
+	micInstall extraInstall // tiến độ cài micro ảo từ bảng điều khiển (extras.go)
+	probing    bool
+	logs       []string
 }
 
 func (a *App) logf(format string, args ...any) {

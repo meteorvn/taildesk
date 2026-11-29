@@ -115,7 +115,7 @@ func (s *Session) onRemoteTrack(track *webrtc.TrackRemote, _ *webrtc.RTPReceiver
 func (s *Session) runIncoming(ctx context.Context, kind string, track *webrtc.TrackRemote, port int, sdpPath string) {
 	// localaddr: FFmpeg chỉ nghe trên 127.0.0.1 → Windows không hỏi "cho phép ffmpeg qua tường lửa?".
 	in := []string{"-hide_banner", "-nostdin", "-loglevel", "error", "-protocol_whitelist", "file,udp,rtp",
-		"-fflags", "nobuffer", "-flags", "low_delay", "-reorder_queue_size", "0", "-localaddr", "127.0.0.1", "-i", sdpPath}
+		"-fflags", "nobuffer", "-flags", "low_delay", "-reorder_queue_size", "0", "-max_delay", "0", "-localaddr", "127.0.0.1", "-i", sdpPath}
 
 	s.pushMedia()
 	if kind == "video" {
@@ -153,12 +153,32 @@ func (s *Session) runCamera(ctx context.Context, track *webrtc.TrackRemote, port
 		}
 	}
 	go forwardRTP(ctx, track, port)
-	frame := make([]byte, camW*camH*3)
-	first := true
+	// Hình được đọc khỏi FFmpeg ngay khi có và chỉ giữ KHUNG MỚI NHẤT cho camera ảo. Camera ảo tự giữ nhịp
+	// 30 hình/giây; nếu bắt bộ giải mã chờ theo nhịp đó thì hình dồn lại và độ trễ tăng dần theo thời gian.
+	const frameSize = camW * camH * 3
+	free := make(chan []byte, 3)
+	for i := 0; i < cap(free); i++ {
+		free <- make([]byte, frameSize)
+	}
+	latest := make(chan []byte, 1)
+	defer close(latest)
+	go func() {
+		first := true
+		for f := range latest {
+			if cam := s.camera(); cam != nil {
+				cam.Send(f)
+				if first {
+					first = false
+					s.mediaInfo("camera", "ok")
+				}
+			}
+			free <- f
+		}
+	}()
 	// Bộ giải mã có thể dừng giữa chừng (mất khung hình chính quá lâu, FFmpeg bản lạ…) → chạy lại, tối đa vài lần.
 	for attempt := 0; attempt < 6 && ctx.Err() == nil; attempt++ {
 		args := append(append([]string{}, in...),
-			"-vf", fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=bgr24", camW, camH, camW, camH),
+			"-vf", fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=bgr24", camW, camH, camW, camH),
 			"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
 		cmd := exec.CommandContext(ctx, s.app.ffmpeg, args...)
 		platform.ConfigureCmd(cmd)
@@ -173,17 +193,23 @@ func (s *Session) runCamera(ctx context.Context, track *webrtc.TrackRemote, port
 		platform.AttachKillJob(cmd.Process.Pid)
 		got := 0
 		for {
+			frame := <-free
 			if _, err := io.ReadFull(out, frame); err != nil {
+				free <- frame
 				break
 			}
 			got++
 			s.min.camFrames.Add(1)
-			if cam := s.camera(); cam != nil {
-				cam.Send(frame)
-				if first {
-					first = false
-					s.mediaInfo("camera", "ok")
+			select {
+			case latest <- frame:
+			default: // camera ảo chưa kịp lấy khung trước → thay bằng khung mới, bỏ khung cũ
+				select {
+				case old := <-latest:
+					free <- old
+					s.min.camDropped.Add(1)
+				default:
 				}
+				latest <- frame
 			}
 		}
 		cmd.Wait()
@@ -361,6 +387,7 @@ type mediaIn struct {
 	camSince   time.Time
 	micSince   time.Time
 	camFrames  atomic.Int64
+	camDropped atomic.Int64 // khung hình bỏ bớt để không dồn trễ
 	micBytes   atomic.Int64
 	lastFrames int64
 	lastBytes  int64

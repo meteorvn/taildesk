@@ -194,6 +194,26 @@ func deviceActive(device string) bool {
 // AddVirtualDisplay cắm thêm một màn hình ảo kích thước w×h, tần số hz, chờ Windows nhận
 // và kiểm tra màn hình còn tồn tại sau hơn 1,5 giây. logf ghi lại từng bước để tiện tìm lỗi.
 func AddVirtualDisplay(w, h, hz int, logf func(string, ...any)) (*VirtualDisplay, error) {
+	// Driver đôi khi không nhận lệnh cắm ở lần đầu (vừa rút màn hình của phiên trước, vừa thức dậy…).
+	// Mỗi lần thử lại đều mở lại kết nối tới driver từ đầu.
+	var v *VirtualDisplay
+	var err error
+	for attempt := 1; attempt <= 3; attempt++ {
+		if v, err = addVirtualDisplayOnce(w, h, hz, logf); err == nil {
+			if attempt > 1 {
+				logf("Màn hình ảo: tạo được ở lần thử thứ %d", attempt)
+			}
+			return v, nil
+		}
+		logf("Màn hình ảo: lần thử %d không được: %v", attempt, err)
+		if attempt < 3 {
+			time.Sleep(time.Duration(attempt) * 800 * time.Millisecond)
+		}
+	}
+	return nil, err
+}
+
+func addVirtualDisplayOnce(w, h, hz int, logf func(string, ...any)) (*VirtualDisplay, error) {
 	// Đăng ký độ phân giải riêng của thiết bị (driver đọc khi cắm màn hình). Cần quyền Admin; nếu không ghi được,
 	// màn hình vẫn được tạo với độ phân giải chuẩn gần nhất.
 	regOK := true

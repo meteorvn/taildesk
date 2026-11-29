@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.5';
+const VERSION = '1.2.6';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,7 +15,7 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, gamepad: true, displayMode: 'ask', localZoom: true,
+  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
@@ -267,6 +267,41 @@ async function httpsSheet(h, inf, title) {
   });
 }
 
+// ---------- Cài bản web thành ứng dụng (PWA) ----------
+let installEvt = null;
+const isInstalled = () => matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true;
+function setupInstall() {
+  if (api.env.native || api.env.pcClient || isInstalled()) return; // đã là ứng dụng rồi
+  const btn = $('#btnInstall');
+  btn.classList.remove('hidden');
+  // Chrome gửi sự kiện này khi trang đủ điều kiện cài (https có chứng chỉ tin cậy). Giữ lại để bấm nút là cài luôn.
+  window.addEventListener('beforeinstallprompt', e => { e.preventDefault(); installEvt = e; btn.classList.add('ready'); });
+  window.addEventListener('appinstalled', () => { installEvt = null; btn.classList.add('hidden'); toast('Đã cài TailDesk. Mở từ màn hình chính hoặc danh sách ứng dụng.', 5000); });
+  btn.onclick = async () => {
+    if (!installEvt) return installSheet();
+    installEvt.prompt();
+    const r = await installEvt.userChoice.catch(() => null);
+    installEvt = null;
+    if (r?.outcome === 'accepted') btn.classList.add('hidden');
+  };
+}
+function installSheet() {
+  const trusted = location.protocol === 'https:' && !!navigator.serviceWorker?.controller;
+  openSheet(`
+    <h2>Cài TailDesk thành ứng dụng</h2>
+    <div class="help">
+      <h3>Cách 1 · Cài từ menu của Chrome (dùng được ngay)</h3>
+      <ul><li>Bấm nút <b>⋮</b> ở góc trên bên phải Chrome.</li>
+      <li>Chọn <b>Truyền, lưu và chia sẻ</b> (Cast, save and share) → <b>Cài đặt trang dưới dạng ứng dụng</b> (Install page as app).</li>
+      <li>Chrome bản cũ: chọn <b>Tạo lối tắt</b> (Create shortcut) và đánh dấu <b>Mở dưới dạng cửa sổ</b>.</li></ul>
+      <h3>Cách 2 · Để Chrome tự cho cài bằng một lần bấm</h3>
+      <p>${trusted ? 'Trang này đã đủ điều kiện. Nếu nút cài chưa hoạt động, hãy tải lại trang rồi bấm lại.' : 'Chrome chỉ cho cài bằng một lần bấm khi trang chạy <b>https://</b> với chứng chỉ được tin cậy. Trên máy tính, bật “Dùng chứng chỉ HTTPS của Tailscale” trong bảng điều khiển TailDesk, rồi mở <b>https://tên-máy.ts.net:41990</b> và bấm lại nút này.'}</p>
+      <h3>Cách 3 · Chromebook, Android</h3>
+      <p>Cài ứng dụng TailDesk (file APK): đầy đủ tính năng, không cần HTTPS.</p>
+    </div>
+    <div class="sheet-actions"><button class="btn" data-close>Đóng</button></div>`, (sh, close) => { sh.querySelector('[data-close]').onclick = () => close(); });
+}
+
 // ---------- Cài đặt chung ----------
 async function settingsSheet() {
   const { list, hw } = await decodableCodecs('auto');
@@ -291,6 +326,7 @@ async function settingsSheet() {
     <div class="field"><label>Cảm ứng điều khiển như</label>${seg('touchMode', [['touchpad', 'Touchpad laptop'], ['touch', 'Màn hình cảm ứng']], settings.touchMode)}</div>
     <div class="field"><label>Bút stylus</label>${seg('penMode', [['ink', 'Bút (lực nhấn, nghiêng)'], ['mouse', 'Như chuột']], settings.penMode)}
       <div class="hint">“Bút” dùng Windows Ink: có lực nhấn cho Photoshop, Krita, Clip Studio, OneNote…</div></div>
+    <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay một nét mờ tại đầu bút trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
     <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}
       <div class="hint">“Thiết bị này”: tắt tiếng loa máy tính trong lúc điều khiển. “Máy tính”: không truyền âm thanh.</div></div>
@@ -429,6 +465,7 @@ async function connect(h) {
     send: a => session?.send(a), onToggleToolbar: () => toggleToolbar(),
   });
   input.lastInputType = isTouch ? 'touch' : 'mouse';
+  input.getLatency = () => session?.stats?.latencyMs;
   input.onLockChange = locked => $('#tbLock').classList.toggle('on', locked);
   // Chạm vào ô nhập chữ trên máy tính (con trỏ hình chữ I) → tự hiện bàn phím
   input.onTap = () => {
@@ -692,7 +729,7 @@ async function setClientMedia(kind, want, facing) {
   }
   let ok = true;
   try {
-    if (kind === 'cam') { await session.setCamera(want, facing || media.facing); if (facing) media.facing = facing; }
+    if (kind === 'cam') { await session.setCamera(want, facing || media.facing, settings.camQuality); if (facing) media.facing = facing; }
     else await session.setMic(want);
     media[kind] = want;
     delete media.told[kind];
@@ -752,6 +789,8 @@ function mediaSheet() {
     <label class="switch"><span>Tự đặt làm micro mặc định của Windows<small>Ứng dụng trên máy tính nghe được ngay, không phải chọn lại micro. Khi tắt hoặc ngắt kết nối, micro cũ được trả lại.</small></span><input type="checkbox" id="micDefault" ${settings.micDefault !== false ? 'checked' : ''}></label>
     <div class="field" style="margin-top:14px"><label>📷 Máy tính dùng camera của (thiết bị này: camera trước hoặc sau)</label>${seg('cam', [['off', '🖥️ Máy tính'], ['user', '📱 Trước'], ['environment', '📱 Sau']], camVal())}
       <div class="media-line" id="camLine"></div></div>
+    <div class="field"><label>Hình camera gửi sang máy tính</label>${seg('camQ', [['low', 'Mượt (360p)'], ['mid', 'Vừa (540p)'], ['high', 'Nét (720p)']], settings.camQuality)}
+      <div class="hint">Hình càng nhỏ thì càng ít trễ. Nếu camera bị chậm, chọn “Mượt”.</div></div>
     <div class="sheet-actions"><button class="btn" data-close>Xong</button></div>`,
   (sh, close) => {
     const setSeg = (name, v) => sh.querySelectorAll(`[data-seg=${name}] button`).forEach(b => b.classList.toggle('on', b.dataset.v === v));
@@ -766,6 +805,7 @@ function mediaSheet() {
     };
     bindSegs(sh, async (k, v) => {
       if (k === 'audioOut') return setAudioOut(v);
+      if (k === 'camQ') { settings.camQuality = v; saveSettings(); if (media.cam) await setClientMedia('cam', true); return; }
       if (k === 'mic') await setClientMedia('mic', v === 'on');
       if (k === 'cam') await setClientMedia('cam', v !== 'off', v === 'off' ? null : v);
       render();
@@ -906,4 +946,5 @@ $('#tbStats').classList.toggle('on', settings.showStats);
     editHost({ address: addr, port: +port || 41990, name: q.get('name') || '' });
   }
   if ('serviceWorker' in navigator && isSecureContext && !api.env.native) navigator.serviceWorker.register('sw.js').catch(() => {});
+  setupInstall();
 })();

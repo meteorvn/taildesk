@@ -141,10 +141,18 @@ export class Session extends EventTarget {
     await this.pc.setRemoteDescription({ type: 'answer', sdp: stereo(sdp) });
   }
 
-  async setCamera(on, facing = 'user') {
+  // Mức chất lượng camera gửi sang máy tính. Hình nhỏ hơn → điện thoại mã hoá nhanh hơn, ít trễ hơn.
+  static CAM = {
+    low: { w: 640, h: 360, fps: 20, kbps: 600 },
+    mid: { w: 960, h: 540, fps: 24, kbps: 1200 },
+    high: { w: 1280, h: 720, fps: 30, kbps: 2500 },
+  };
+
+  async setCamera(on, facing = 'user', quality = 'mid') {
     if (!on) { this.camTrack?.stop(); this.camTrack = null; await this.camSender?.replaceTrack(null); return; }
     if (!navigator.mediaDevices?.getUserMedia) throw new Error('Trình duyệt chỉ cho dùng camera khi trang chạy HTTPS hoặc trong ứng dụng TailDesk.');
-    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: 1280 }, height: { ideal: 720 }, frameRate: { ideal: 30 } } });
+    const q = Session.CAM[quality] || Session.CAM.mid;
+    const st = await navigator.mediaDevices.getUserMedia({ video: { facingMode: facing, width: { ideal: q.w }, height: { ideal: q.h }, frameRate: { ideal: q.fps, max: 30 } } });
     const track = st.getVideoTracks()[0];
     track.contentHint = 'motion';
     if (!this.camSender) throw new Error('Phiên này chưa mở đường gửi camera. Hãy ngắt và kết nối lại.');
@@ -154,7 +162,9 @@ export class Session extends EventTarget {
     try {
       const p = this.camSender.getParameters();
       if (!p.encodings?.length) p.encodings = [{}];
-      p.encodings[0].maxBitrate = 2_500_000;
+      p.encodings[0].maxBitrate = q.kbps * 1000;
+      p.encodings[0].maxFramerate = q.fps;
+      p.degradationPreference = 'maintain-framerate'; // mạng yếu thì giảm độ nét, không giảm độ mượt
       await this.camSender.setParameters(p);
     } catch {}
   }

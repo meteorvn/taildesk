@@ -11,6 +11,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
+	"time"
 )
 
 var errUnsupported = errors.New("chỉ hỗ trợ Windows")
@@ -119,6 +121,9 @@ func NewVirtualCamera(w, h int, _ float32) (*VirtualCamera, error) {
 	return &VirtualCamera{W: w, H: h}, nil
 }
 func (c *VirtualCamera) Send(bgr []byte) {
+	if ms, _ := strconv.Atoi(os.Getenv("TAILDESK_TEST_CAM_MS")); ms > 0 {
+		time.Sleep(time.Duration(ms) * time.Millisecond) // giả lập camera ảo lấy hình chậm hơn nguồn
+	}
 	c.frames++
 	if c.frames%10 == 1 {
 		os.WriteFile(filepath.Join(testDir(), "camera.bgr"), bgr, 0o600)

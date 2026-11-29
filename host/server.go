@@ -78,6 +78,10 @@ func (a *App) routes() http.Handler {
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("POST /api/admin/install-mic", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		a.installVirtualMic()
+		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
 	mux.HandleFunc("POST /api/admin/https-check", a.admin(func(w http.ResponseWriter, r *http.Request) {
 		a.tls.Recheck()
 		writeJSON(w, 200, map[string]bool{"ok": true})
@@ -298,6 +302,7 @@ func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
 			"defaultFps": cfg.DefaultFPS, "defaultKbps": cfg.DefaultKbps, "defaultMode": cfg.DefaultMode, "audio": cfg.Audio,
 		},
 		"pen": platform.PenSupported(), "logs": logs, "exe": exe, "https": a.tls.State(),
+		"micInstall": func() map[string]any { r, st := a.micInstall.get(); return map[string]any{"running": r, "status": st} }(),
 		"extras": map[string]bool{
 			"camera": platform.VirtualCameraInstalled(), "mic": platform.HasVirtualMic(),
 			"gamepad": mediaCaps()["gamepad"], "display": platform.VirtualDisplayAvailable(),

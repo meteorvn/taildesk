@@ -217,7 +217,11 @@ export class InputController {
     const st = this.stage, on = (el, ev, fn, opt) => { el.addEventListener(ev, fn, opt); (this._h[ev] ||= []).push([el, fn, opt]); };
     on(st, 'pointerdown', e => this.pointerDown(e));
     on(st, 'pointermove', e => this.pointerMove(e));
-    on(st, 'pointerrawupdate', e => { if (e.pointerType === 'mouse') { this.rawAt = now(); this.mouseMove(e); } });
+    on(st, 'pointerrawupdate', e => {
+      if (e.pointerType === 'mouse') { this.rawAt = now(); this.mouseMove(e); }
+      // Bút: gửi ngay từng điểm khi phần cứng báo, không chờ gom theo khung hình màn hình (nhanh hơn tới ~1 khung hình).
+      else if (e.pointerType === 'pen') { this.penRawAt = now(); this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover'); }
+    });
     on(st, 'pointerup', e => this.pointerUp(e));
     on(st, 'pointercancel', e => this.pointerUp(e, true));
     on(st, 'pointerleave', e => { if (e.pointerType === 'pen') this.pen('leave', e); });
@@ -263,7 +267,10 @@ export class InputController {
     this.lastTapTime = now();
   }
   pointerMove(e) {
-    if (e.pointerType === 'pen') return this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover');
+    if (e.pointerType === 'pen') {
+      if (now() - (this.penRawAt || 0) < 250) return; // đã gửi ở pointerrawupdate
+      return this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover');
+    }
     if (e.pointerType === 'touch') return this.touchMove(e);
     this.setInputType('mouse');
     if (now() - this.rawAt < 250) return; // vừa xử lý ở pointerrawupdate
@@ -308,15 +315,55 @@ export class InputController {
     if (phase === 'down') { try { this.stage.setPointerCapture(e.pointerId); } catch {} }
     const eraser = e.button === 5 || (e.buttons & 32) !== 0;
     const barrel = (e.buttons & 2) !== 0;
-    const evs = phase === 'move' || phase === 'hover' ? (e.getCoalescedEvents?.() || [e]) : [e];
+    const co = phase === 'move' || phase === 'hover' ? e.getCoalescedEvents?.() : null;
+    const evs = co?.length ? co : [e];
     for (const c of evs) {
       const p = this.toNorm(c.clientX, c.clientY);
       const pressure = phase === 'up' || phase === 'hover' ? 0 : (c.pressure || (phase === 'down' ? 0.5 : 0));
+      if (phase === 'down' || phase === 'move') this.trailPoint(c.clientX, c.clientY, pressure, phase === 'down');
       this.send(['p', phase, +p.x.toFixed(5), +p.y.toFixed(5), +pressure.toFixed(3), Math.round(c.tiltX || 0), Math.round(c.tiltY || 0), eraser ? 1 : 0, barrel ? 1 : 0, Math.round(c.twist || 0)]);
     }
     this.host.x = this.toNorm(e.clientX, e.clientY).x; // cập nhật con trỏ ngay
     this.host.y = this.toNorm(e.clientX, e.clientY).y;
     this.renderCursor();
+  }
+
+  // Vệt bút tức thời: vẽ ngay nét bút tại chỗ, rồi mờ dần đúng lúc nét thật từ máy tính về tới.
+  // Hình từ máy tính luôn về chậm vài chục mili giây; vệt này lấp khoảng trống đó để tay không phải "chờ mực".
+  trailPoint(cx, cy, pressure, start) {
+    if (this.settings.penTrail === false) return;
+    if (!this.trail) {
+      const cv = document.createElement('canvas');
+      cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4';
+      this.stage.appendChild(cv);
+      this.trail = { cv, ctx: cv.getContext('2d'), pts: [], raf: 0 };
+    }
+    const r = this.stage.getBoundingClientRect();
+    this.trail.pts.push({ x: cx - r.left, y: cy - r.top, w: 1 + pressure * 3.5, t: now(), start });
+    if (!this.trail.raf) this.trail.raf = requestAnimationFrame(() => this.drawTrail());
+  }
+  drawTrail() {
+    const tr = this.trail; if (!tr) return;
+    tr.raf = 0;
+    const { cv, ctx } = tr, dpr = window.devicePixelRatio || 1;
+    const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    ctx.clearRect(0, 0, cv.clientWidth, cv.clientHeight);
+    // Thời gian giữ vệt ≈ độ trễ hiện tại của hình (đo được) + một chút dư.
+    const life = Math.min(350, Math.max(90, (this.getLatency?.() || 80) + 40));
+    const t = now();
+    while (tr.pts.length && t - tr.pts[0].t > life) tr.pts.shift();
+    ctx.lineCap = 'round';
+    for (let i = 1; i < tr.pts.length; i++) {
+      const a = tr.pts[i - 1], b = tr.pts[i];
+      if (b.start) continue;
+      ctx.globalAlpha = Math.max(0, 1 - (t - b.t) / life) * 0.75;
+      ctx.strokeStyle = '#8fb4ff';
+      ctx.lineWidth = b.w;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+    }
+    if (tr.pts.length) tr.raf = requestAnimationFrame(() => this.drawTrail());
   }
 
   // ---------- Cảm ứng ----------
