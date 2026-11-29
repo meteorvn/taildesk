@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.7';
+const VERSION = '1.2.8';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');

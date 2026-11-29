@@ -5,7 +5,7 @@
 ; =====================================================================
 
 #define AppName      "TailDesk"
-#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.2.7" : GetEnv("TAILDESK_VERSION")
+#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.2.8" : GetEnv("TAILDESK_VERSION")
 #define AppPublisher "TailDesk"
 #define AppExe       "taildesk.exe"
 #define TaskName     "TailDesk Host"
@@ -193,9 +193,41 @@ begin
 end;
 
 // Dừng bản đang chạy trước khi ghi đè (nâng cấp).
+// Thư viện đang bị một ứng dụng khác giữ (Chrome, Zoom, Teams… đã mở camera ảo) thì Windows không cho xoá
+// hay ghi đè, nhưng vẫn cho ĐỔI TÊN. Đổi tên file cũ để bản mới chép vào được; ứng dụng kia dùng tiếp bản
+// cũ cho tới khi đóng. File cũ được dọn ở lần cài sau.
+procedure FreeLockedFile(const Name: String);
+var
+  Path, Old: String;
+  FindRec: TFindRec;
+begin
+  Path := ExpandConstant('{app}\') + Name;
+  if FindFirst(Path + '.old*', FindRec) then
+  begin
+    try
+      repeat
+        DeleteFile(ExpandConstant('{app}\') + FindRec.Name);
+      until not FindNext(FindRec);
+    finally
+      FindClose(FindRec);
+    end;
+  end;
+  if not FileExists(Path) then exit;
+  if DeleteFile(Path) then exit;
+  Old := Path + '.old' + GetDateTimeString('hhnnss', #0, #0);
+  if RenameFile(Path, Old) then
+    RestartReplace(Old, '');  // xoá hẳn file cũ ở lần khởi động lại Windows kế tiếp
+end;
+
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
   RunHidden(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}');
+  Sleep(600);
+  FreeLockedFile('softcam.dll');
+  FreeLockedFile('vcruntime140.dll');
+  FreeLockedFile('vcruntime140_1.dll');
+  FreeLockedFile('msvcp140.dll');
+  FreeLockedFile('ViGEmClient.dll');
   Sleep(500);
   Result := '';
 end;

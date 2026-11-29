@@ -21,7 +21,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.2.7"
+var Version = "1.2.8"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
