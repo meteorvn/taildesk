@@ -617,6 +617,7 @@ func mediaCaps() map[string]bool {
 		"gamepad":    err == nil,
 		"virtualCam": platform.VirtualCameraInstalled(),
 		"virtualMic": platform.HasVirtualMic(),
-		"mediaMenu":  true, // hiểu lệnh "media" và báo trạng thái camera/micro
+		"mediaMenu":  true,                      // hiểu lệnh "media" và báo trạng thái camera/micro
+		"focus":      platform.FocusSupported(), // báo chính xác khi đang ở ô nhập chữ (lệnh "kbd")
 	}
 }

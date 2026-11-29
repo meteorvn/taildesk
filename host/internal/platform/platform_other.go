@@ -190,3 +190,15 @@ type SavedDisplay struct{ Device string }
 
 func DisableOtherDisplays(string) []SavedDisplay { return nil }
 func RestoreDisplays([]SavedDisplay)             {}
+
+// Ô đang nhận bàn phím: bản chạy thử đọc từ file focus.txt ("x y w h") trong TAILDESK_TEST_DIR.
+func FocusSupported() bool { return testDir() != "" }
+func FocusedField() FocusField {
+	var f FocusField
+	if b, err := os.ReadFile(filepath.Join(testDir(), "focus.txt")); err == nil && testDir() != "" {
+		if n, _ := fmt.Sscan(string(b), &f.X, &f.Y, &f.W, &f.H); n == 4 {
+			f.Editable = true
+		}
+	}
+	return f
+}

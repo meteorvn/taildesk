@@ -108,14 +108,19 @@ export class InputController {
   setBottomInset(px) {
     this.bottomInset = Math.max(0, px | 0);
     if (this.bottomInset > 0) {
-      const p = this.caret.active ? this.caret : (this.lastInputType === 'touch' && this.mode === 'touchpad' ? this.pred : this.host);
+      const p = this.typingPoint();
       this.followCursor(p.x, p.y, 90);
     }
     this.applyView();
   }
-  onCaret([active, x, y, h]) {
-    this.caret = { active, x: (x) / this.mon.w, y: (y + (h || 16)) / this.mon.h };
-    if (active && this.bottomInset > 0) this.followCursor(this.caret.x, this.caret.y, 90);
+  // Chỗ đang gõ: con trỏ nhập (hoặc ô nhập) do máy tính báo; không rõ thì lấy vị trí con trỏ chuột.
+  typingPoint() {
+    if (this.caret.active && !this.caret.noPos) return this.caret;
+    return this.lastInputType === 'touch' && this.mode === 'touchpad' ? this.pred : this.host;
+  }
+  onCaret([active, x, y, h, noPos]) {
+    this.caret = { active, noPos: !!noPos, x: clamp(x / this.mon.w, 0, 1), y: clamp((y + (h || 16)) / this.mon.h, 0, 1) };
+    if (active && this.bottomInset > 0) { const p = this.typingPoint(); this.followCursor(p.x, p.y, 90); }
   }
 
   // Khi phóng to, tự trượt khung nhìn để con trỏ luôn nằm trong màn hình.
@@ -581,6 +586,7 @@ export class KeyboardController {
     this.prev = '';
     this.down = new Set();
     this.buildBar();
+    this.refreshBar();
   }
 
   attach(target) {
@@ -611,6 +617,7 @@ export class KeyboardController {
     if (e.isComposing || e.keyCode === 229 || !e.code || e.key === 'Unidentified') return;
     e.preventDefault();
     e.stopPropagation();
+    if (e.isTrusted && !this.physical) { this.physical = true; this.onPhysical?.(); } // phím có mã vật lý → đang có bàn phím thật
     if (e.repeat && this.down.has(e.code)) { this.send(['k', e.code, 1]); return; }
     this.down.add(e.code);
     this.send(['k', e.code, 1]);
@@ -642,7 +649,24 @@ export class KeyboardController {
       for (const ch of s) { const code = charToCode(ch); if (code) this.tap(code); }
       return;
     }
+    if (this.hostIme?.()) return this.typeKeys(s);
     this.send(['t', s]);
+  }
+  // Chế độ "bộ gõ của máy tính": mỗi chữ được gửi thành đúng phím trên bàn phím (kèm Shift nếu cần), như gõ
+  // bàn phím thật cắm vào máy. Unikey/EVKey… trên máy tính sẽ tự ghép dấu. Chữ không có phím tương ứng
+  // (ví dụ chữ đã có dấu do bộ gõ của thiết bị tạo ra) được gửi nguyên dạng chữ.
+  typeKeys(s) {
+    let text = '';
+    const flush = () => { if (text) { this.send(['t', text]); text = ''; } };
+    for (const ch of s) {
+      const k = charToKey(ch);
+      if (!k) { text += ch; continue; }
+      flush();
+      if (k[1]) this.send(['k', 'ShiftLeft', 1]);
+      this.send(['k', k[0], 1]); this.send(['k', k[0], 0]);
+      if (k[1]) this.send(['k', 'ShiftLeft', 0]);
+    }
+    flush();
   }
   tap(code) {
     for (const m of this.sticky) this.send(['k', m, 1]);
@@ -660,6 +684,7 @@ export class KeyboardController {
     if (this.isOpen()) return;
     this.autoShown = auto;
     this.keybar.classList.remove('hidden');
+    this.refreshBar();
     this.ime.value = ''; this.prev = '';
     this.ime.focus({ preventScroll: true });
     window.TailDeskNative?.showKeyboard?.();
@@ -685,6 +710,8 @@ export class KeyboardController {
     };
     this.modBtns = {};
     const mod = (label, code) => { this.modBtns[code] = mk(this.row1, label, () => { this.sticky.has(code) ? this.sticky.delete(code) : this.sticky.add(code); this.refreshBar(); }); };
+    // Đổi nhanh: chữ do bộ gõ của thiết bị tạo ra, hay gửi từng phím để bộ gõ của máy tính xử lý.
+    this.imeBtn = mk(this.row1, '', () => { this.onToggleIme?.(); this.refreshBar(); }, 'wide');
     mk(this.row1, 'Esc', () => this.tap('Escape'));
     mk(this.row1, 'Tab', () => this.tap('Tab'));
     mod('Ctrl', 'ControlLeft'); mod('Alt', 'AltLeft'); mod('Shift', 'ShiftLeft'); mod('⊞ Win', 'MetaLeft');
@@ -700,7 +727,21 @@ export class KeyboardController {
     mk(this.row1, '⌄ Ẩn', () => this.hideSoft(), 'wide');
     for (let i = 1; i <= 12; i++) mk(this.rowF, 'F' + i, () => this.tap('F' + i));
   }
-  refreshBar() { for (const [code, b] of Object.entries(this.modBtns)) b.classList.toggle('on', this.sticky.has(code)); }
+  refreshBar() {
+    for (const [code, b] of Object.entries(this.modBtns)) b.classList.toggle('on', this.sticky.has(code));
+    if (this.imeBtn) { const h = !!this.hostIme?.(); this.imeBtn.textContent = h ? 'Bộ gõ: máy tính' : 'Bộ gõ: thiết bị'; this.imeBtn.classList.toggle('on', h); }
+  }
+}
+
+// Chữ → [mã phím, có giữ Shift không] theo bàn phím US.
+const SHIFTED = { '!': 'Digit1', '@': 'Digit2', '#': 'Digit3', '$': 'Digit4', '%': 'Digit5', '^': 'Digit6', '&': 'Digit7', '*': 'Digit8', '(': 'Digit9', ')': 'Digit0',
+  '_': 'Minus', '+': 'Equal', '{': 'BracketLeft', '}': 'BracketRight', ':': 'Semicolon', '"': 'Quote', '<': 'Comma', '>': 'Period', '?': 'Slash', '|': 'Backslash', '~': 'Backquote' };
+function charToKey(ch) {
+  if (ch >= 'A' && ch <= 'Z') return ['Key' + ch, true];
+  if (SHIFTED[ch]) return [SHIFTED[ch], true];
+  if (ch.toLowerCase() !== ch) return null;
+  const code = charToCode(ch);
+  return code ? [code, false] : null;
 }
 
 function charToCode(ch) {

@@ -61,7 +61,9 @@ type Session struct {
 	vsender     *webrtc.RTPSender
 	playoutID   atomic.Int32 // ID phần mở rộng RTP playout-delay đã thoả thuận (0 = không dùng)
 	cam         *platform.VirtualCamera
-	min         mediaIn // camera/micro của thiết bị (media_in.go)
+	min         mediaIn      // camera/micro của thiết bị (media_in.go)
+	focusWatch  atomic.Bool  // thiết bị muốn biết khi nào đang ở ô nhập chữ (để tự hiện bàn phím ảo)
+	focus       atomic.Value // platform.FocusField mới nhất
 	pads        *platform.Gamepads
 	padErr      bool
 	mutedHost   bool // đã tắt tiếng loa host (âm thanh chỉ phát trên thiết bị)
@@ -317,6 +319,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	go sess.statsLoop()
 	go sess.watchdog()
 	go sess.mediaLoop()
+	go sess.focusLoop()
 	return sess, pc.LocalDescription(), nil
 }
 
@@ -341,7 +344,21 @@ func (s *Session) startVideo() error {
 				continue
 			}
 			args := buildVideoArgs(att, mon, set, s.vpipe.Port())
-			if err := s.vpipe.Start(args, nil, 6*time.Second); err != nil {
+			err := s.vpipe.Start(args, nil, 6*time.Second)
+			// Windows tạm không cho chụp màn hình (đang ở màn hình khoá, hộp thoại xin quyền UAC, hoặc đang đổi
+			// chế độ hiển thị). Đây không phải lỗi của bộ mã hoá: chờ rồi thử lại đúng cách này, không đánh dấu hỏng.
+			for tries := 0; err != nil && captureBlocked(err) && s.ctx.Err() == nil; tries++ {
+				if tries == 0 {
+					s.app.logf("Video: Windows tạm chưa cho chụp màn hình (màn hình khoá, hộp thoại UAC hoặc đang đổi chế độ hiển thị) – chờ và thử lại")
+					s.send("mediainfo", map[string]string{"note": "Máy tính đang ở màn hình khoá hoặc hộp thoại xin quyền nên chưa lấy được hình. Đang thử lại…"})
+				}
+				if tries >= 40 { // ~30 giây
+					return errors.New("Windows chưa cho chụp màn hình (máy tính đang ở màn hình khoá hoặc hộp thoại xin quyền). Hãy thử kết nối lại sau")
+				}
+				time.Sleep(750 * time.Millisecond)
+				err = s.vpipe.Start(args, nil, 6*time.Second)
+			}
+			if err != nil {
 				if s.ctx.Err() != nil {
 					return s.ctx.Err()
 				}
@@ -365,6 +382,28 @@ func (s *Session) startVideo() error {
 	}
 	// Chi tiết lỗi đã ghi vào nhật ký; client chỉ nhận thông báo ngắn gọn.
 	return fmt.Errorf("không khởi động được bộ mã hoá video %s. Mở TailDesk trên máy tính, xem mục Nhật ký hoạt động để biết chi tiết", strings.ToUpper(set.Codec))
+}
+
+// focusLoop hỏi Windows ô đang nhận bàn phím khoảng 4 lần/giây, chỉ khi thiết bị cần (bàn phím ảo tự hiện).
+func (s *Session) focusLoop() {
+	t := time.NewTicker(250 * time.Millisecond)
+	defer t.Stop()
+	for {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-t.C:
+		}
+		if s.focusWatch.Load() && platform.FocusSupported() {
+			s.focus.Store(platform.FocusedField())
+		}
+	}
+}
+
+// captureBlocked: FFmpeg dừng vì Windows từ chối cho chụp màn hình vào lúc này (DXGI_ERROR_ACCESS_DENIED).
+func captureBlocked(err error) bool {
+	m := strings.ToLower(err.Error())
+	return strings.Contains(m, "desktop duplication access denied") || strings.Contains(m, "access lost")
 }
 
 // readRTCP đọc phản hồi từ trình duyệt. Khi trình duyệt xin khung hình chính (PLI/FIR) do mất gói
@@ -500,6 +539,7 @@ func (s *Session) cursorLoop() {
 	defer t.Stop()
 	var last platform.CursorState
 	var lastCaret platform.Caret
+	lastNoPos := false
 	lastSent := time.Time{}
 	tick := 0
 	for {
@@ -512,12 +552,21 @@ func (s *Session) cursorLoop() {
 		// Khoảng 100 ms một lần: báo client khi người dùng đang ở ô nhập chữ (để tự hiện bàn phím).
 		if tick%12 == 0 {
 			cr := platform.GetCaret()
-			if cr.Active != lastCaret.Active || (cr.Active && (abs(cr.X-lastCaret.X) > 4 || abs(cr.Y-lastCaret.Y) > 4)) {
+			noPos := false
+			if !cr.Active && s.focusWatch.Load() {
+				// Ứng dụng không có con trỏ nhập kiểu cũ (Chrome, Edge, Electron…): dùng ô đang nhận bàn phím.
+				if f, _ := s.focus.Load().(platform.FocusField); f.Editable {
+					cr = platform.Caret{Active: true, X: f.X, Y: f.Y, H: f.H}
+					// Ô lớn (cả trang soạn thảo) hoặc không rõ vị trí: không biết đang gõ ở dòng nào → để thiết bị bám theo con trỏ chuột.
+					noPos = f.H <= 0 || f.H > 140
+				}
+			}
+			if cr.Active != lastCaret.Active || noPos != lastNoPos || (cr.Active && (abs(cr.X-lastCaret.X) > 4 || abs(cr.Y-lastCaret.Y) > 4)) {
 				s.mu.Lock()
 				mon := s.mon
 				s.mu.Unlock()
-				s.send("caret", []any{cr.Active, cr.X - mon.X, cr.Y - mon.Y, cr.H})
-				lastCaret = cr
+				s.send("caret", []any{cr.Active, cr.X - mon.X, cr.Y - mon.Y, cr.H, noPos})
+				lastCaret, lastNoPos = cr, noPos
 			}
 		}
 		c := platform.GetCursor()
@@ -684,6 +733,11 @@ func (s *Session) handle(data []byte) {
 			if pads != nil {
 				pads.Remove(int(num(arg(1))))
 			}
+		}
+	case "kbd": // ["kbd", {watch}] – thiết bị cần biết khi nào con trỏ đang ở ô nhập chữ
+		if m, ok := arg(1).(map[string]any); ok {
+			w, _ := m["watch"].(bool)
+			s.focusWatch.Store(w)
 		}
 	case "aout": // ["aout", "client"|"host"|"both"] – đổi nơi phát tiếng, không đụng tới hình
 		if v, _ := arg(1).(string); v == "client" || v == "host" || v == "both" {

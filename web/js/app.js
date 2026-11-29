@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.6';
+const VERSION = '1.2.7';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,7 +15,7 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: isTouch, drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true,
+  autoKeyboard: 'auto', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
@@ -267,6 +267,14 @@ async function httpsSheet(h, inf, title) {
   });
 }
 
+// ---------- Tự hiện bàn phím ảo ----------
+// Cài đặt cũ lưu dạng bật/tắt → đổi sang ba mức.
+const autoKbSetting = () => settings.autoKeyboard === true ? 'auto' : settings.autoKeyboard === false ? 'off' : (settings.autoKeyboard || 'auto');
+let physicalKb = false; // đã thấy phím từ bàn phím thật trong lần mở này
+const autoKb = () => isTouch && (autoKbSetting() === 'on' || (autoKbSetting() === 'auto' && !physicalKb));
+const hostKnowsFocus = () => !!hello?.caps?.focus; // máy tính báo chính xác khi đang ở ô nhập chữ
+function sendKbdWatch() { session?.send(['kbd', { watch: autoKb() }]); }
+
 // ---------- Cài bản web thành ứng dụng (PWA) ----------
 let installEvt = null;
 const isInstalled = () => matchMedia('(display-mode: standalone)').matches || matchMedia('(display-mode: fullscreen)').matches || navigator.standalone === true;
@@ -334,14 +342,17 @@ async function settingsSheet() {
       <div class="hint">Tự động: khi bitrate ≤ 10 Mbps, máy tính mã hoá chống vỡ khối, độ trễ gần như không đổi. Bật: thêm bộ đệm khoảng 80 ms để hình đều khi Wi‑Fi chập chờn, nhưng trễ hơn.</div></div>
     <label class="switch"><span>Dùng tay cầm chơi game<small>Tay cầm nối với thiết bị này sẽ thành tay cầm Xbox trên máy tính</small></span><input type="checkbox" name="gamepad" ${settings.gamepad ? 'checked' : ''}></label>
     <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
-    <label class="switch"><span>Tự hiện bàn phím khi chạm vào ô nhập chữ</span><input type="checkbox" name="autoKeyboard" ${settings.autoKeyboard ? 'checked' : ''}></label>
+    <div class="field"><label>Tự hiện bàn phím ảo khi vào ô nhập chữ</label>${seg('autoKeyboard', [['auto', 'Tự động'], ['on', 'Luôn bật'], ['off', 'Tắt']], autoKbSetting())}
+      <div class="hint">“Tự động”: ngừng tự hiện khi thấy thiết bị có bàn phím thật (bàn phím rời, Chromebook).</div></div>
+    <div class="field"><label>Bàn phím ảo gửi sang máy tính</label>${seg('keyMode', [['device', 'Chữ (bộ gõ của thiết bị)'], ['host', 'Phím (bộ gõ của máy tính)']], settings.keyMode)}
+      <div class="hint">“Phím”: gửi đúng từng phím như bàn phím thật, để Unikey/EVKey trên máy tính ghép dấu. Khi dùng, hãy để bàn phím của thiết bị ở tiếng Anh. Bàn phím thật luôn gửi phím trực tiếp.</div></div>
     <label class="switch"><span>Hiện con trỏ thật của máy tính trong hình<small>Nên bật khi dùng làm màn hình phụ. Tắt để con trỏ phản hồi nhanh hơn khi dùng chuột.</small></span><input type="checkbox" name="drawCursor" ${settings.drawCursor ? 'checked' : ''}></label>
     <label class="switch"><span>Tự toàn màn hình khi kết nối</span><input type="checkbox" name="autoFullscreen" ${settings.autoFullscreen ? 'checked' : ''}></label>
     <label class="switch"><span>Hiện thông số kết nối</span><input type="checkbox" name="showStats" ${settings.showStats ? 'checked' : ''}></label>
     <div class="field" style="margin-top:12px"><label>Tên thiết bị này</label><input type="text" name="devname" value="${esc(api.deviceName())}"></div>
     <div class="sheet-actions"><button class="btn ghost" data-reset>Mặc định</button><button class="btn" data-close>Xong</button></div>`,
   (sh, close) => {
-    bindSegs(sh, (k, v) => { settings[k] = isNaN(+v) ? v : +v; saveSettings(); });
+    bindSegs(sh, (k, v) => { settings[k] = isNaN(+v) ? v : +v; saveSettings(); if (k === 'autoKeyboard') sendKbdWatch(); });
     sh.querySelectorAll('input[type=range]').forEach(r => r.oninput = () => {
       settings[r.name] = +r.value; saveSettings();
       r.nextElementSibling.textContent = r.name === 'kbps' ? fmtMbps(+r.value) : r.value + '×';
@@ -469,8 +480,9 @@ async function connect(h) {
   input.onLockChange = locked => $('#tbLock').classList.toggle('on', locked);
   // Chạm vào ô nhập chữ trên máy tính (con trỏ hình chữ I) → tự hiện bàn phím
   input.onTap = () => {
-    if (!settings.autoKeyboard || !isTouch) return;
-    setTimeout(() => { if (input && keyboard && (input.hostCursorIsText() || input.caret.active)) keyboard.showSoft(true); }, 350);
+    if (!autoKb()) return;
+    // Máy tính bản mới báo chính xác ô nhập → chỉ dựa vào đó. Bản cũ: đoán thêm qua con trỏ chuột hình chữ I.
+    setTimeout(() => { if (input && keyboard && (input.caret.active || (!hostKnowsFocus() && input.hostCursorIsText()))) keyboard.showSoft(true); }, 400);
   };
   keyboard = new KeyboardController({
     ime: $('#imeInput'), keybar: $('#keybar'), row1: $('#kbRow1'), rowF: $('#kbRowF'), send: a => session?.send(a),
@@ -480,6 +492,19 @@ async function connect(h) {
     },
   });
   keyboard.onVisibility = () => requestAnimationFrame(updateInset);
+  keyboard.hostIme = () => settings.keyMode === 'host';
+  keyboard.onToggleIme = () => {
+    settings.keyMode = settings.keyMode === 'host' ? 'device' : 'host'; saveSettings();
+    toast(settings.keyMode === 'host' ? 'Gửi từng phím: bộ gõ trên máy tính sẽ ghép dấu. Hãy để bàn phím của thiết bị ở tiếng Anh.' : 'Gửi chữ đã gõ xong: dùng bộ gõ của thiết bị.', 4500);
+  };
+  keyboard.physical = physicalKb;
+  keyboard.onPhysical = () => {
+    physicalKb = true;
+    if (autoKbSetting() !== 'auto' || !isTouch) return;
+    if (keyboard.autoShown) keyboard.hideSoft();
+    sendKbdWatch();
+    toast('Đã thấy bàn phím thật: ngừng tự hiện bàn phím ảo. Đổi lại trong Cài đặt nếu cần.', 4500);
+  };
 
   session.addEventListener('open', () => {
     setConn('', '', false);
@@ -502,8 +527,8 @@ async function connect(h) {
   session.addEventListener('caret', e => {
     const active = !!e.detail[0];
     input.onCaret(e.detail);
-    if (settings.autoKeyboard && isTouch && keyboard) {
-      if (active && !prevCaret && performance.now() - input.lastTapTime < 2500) keyboard.showSoft(true);
+    if (keyboard) {
+      if (autoKb() && active && !prevCaret && performance.now() - input.lastTapTime < 2500) keyboard.showSoft(true);
       if (!active && keyboard.autoShown) keyboard.hideSoft();
     }
     prevCaret = active;
@@ -537,6 +562,7 @@ function onHello(h) {
   hello = h;
   input.setMonitor(h.monitors?.[h.current]);
   input.hostTouch = !!h.touch;
+  sendKbdWatch();
   updateZoomMode();
   const g = $('#monGroup');
   g.innerHTML = '';
@@ -610,9 +636,17 @@ function doEndSession(reason) {
 
 // ---------- Bàn phím ảo: đẩy khung hình lên thay vì thu nhỏ ----------
 let nativeIme = null; // chiều cao bàn phím do app Android báo (px CSS)
+let vkInset = 0; // chiều cao bàn phím ảo do trình duyệt báo (VirtualKeyboard API)
 function vvInset() {
   const vv = window.visualViewport;
-  return vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0;
+  return Math.max(vkInset, vv ? Math.max(0, Math.round(window.innerHeight - vv.height - vv.offsetTop)) : 0);
+}
+if (navigator.virtualKeyboard && !api.env.native) {
+  // Bảo trình duyệt đừng tự co trang khi bàn phím mở; TailDesk tự đẩy khung hình tới chỗ đang gõ.
+  try {
+    navigator.virtualKeyboard.overlaysContent = true;
+    navigator.virtualKeyboard.addEventListener('geometrychange', e => { vkInset = Math.round(e.target.boundingRect.height); updateInset(); });
+  } catch {}
 }
 function updateInset() {
   if (!input) return;
@@ -822,6 +856,7 @@ function onMediaInfo(m) {
     if (m.camera) toast(m.camera === 'ok' ? '📷 Camera đang được dùng làm camera ảo “DirectShow Softcam” trên máy tính' : 'Camera ảo: ' + m.camera, 4500);
     if (m.mic) toast(m.mic.startsWith('ok:') ? '🎤 Micro đang phát vào máy tính. Trong ứng dụng, chọn micro “CABLE Output”.' : 'Micro ảo: ' + m.mic, 5000);
   }
+  if (m.note) toast(m.note, 6000);
   if (m.gamepad && m.gamepad !== 'ok') toast('Tay cầm: ' + m.gamepad, 5000);
   if (m.touch) { // máy tính không nhận chạm trực tiếp → quay về điều khiển bằng chuột giả lập
     if (input) { input.cancelDirectTouches(); input.hostTouchFailed = true; }

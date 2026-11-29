@@ -107,3 +107,9 @@ type Caret struct {
 	Active  bool
 	X, Y, H int
 }
+
+// FocusField là ô đang nhận bàn phím trên host (hỏi qua UI Automation).
+type FocusField struct {
+	Editable   bool // là ô nhập chữ
+	X, Y, W, H int  // vị trí trên màn hình (0 nếu không rõ)
+}
