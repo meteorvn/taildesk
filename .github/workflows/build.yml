@@ -21,7 +21,7 @@ jobs:
       - id: v
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "v=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-          else echo "v=1.2.8" >> $GITHUB_OUTPUT; fi
+          else echo "v=1.2.9" >> $GITHUB_OUTPUT; fi
 
   windows:
     needs: version

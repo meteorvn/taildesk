@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"time"
 )
 
@@ -90,7 +91,25 @@ func Elevated() bool                       { return false }
 func ConfigureCmd(*exec.Cmd) {}
 func AttachKillJob(int)      {}
 
-func GetCaret() Caret { return Caret{} }
+// Kiểm thử: đọc "x y h" (hoặc "norect") từ caret.txt trong TAILDESK_TEST_DIR để giả lập con trỏ nhập kiểu cũ.
+func GetCaret() Caret {
+	if testDir() == "" {
+		return Caret{}
+	}
+	b, err := os.ReadFile(filepath.Join(testDir(), "caret.txt"))
+	if err != nil {
+		return Caret{}
+	}
+	if strings.TrimSpace(string(b)) == "norect" {
+		return Caret{Active: true, NoRect: true}
+	}
+	var c Caret
+	if n, _ := fmt.Sscan(string(b), &c.X, &c.Y, &c.H); n < 3 {
+		return Caret{}
+	}
+	c.Active = true
+	return c
+}
 
 type XUSBReport struct {
 	Buttons                   uint16

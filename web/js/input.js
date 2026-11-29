@@ -119,7 +119,10 @@ export class InputController {
     return this.lastInputType === 'touch' && this.mode === 'touchpad' ? this.pred : this.host;
   }
   onCaret([active, x, y, h, noPos]) {
-    this.caret = { active, noPos: !!noPos, x: clamp(x / this.mon.w, 0, 1), y: clamp((y + (h || 16)) / this.mon.h, 0, 1) };
+    const nx = x / this.mon.w, ny = (y + (h || 16)) / this.mon.h;
+    // Toạ độ nằm ngoài màn hình đang xem là báo sai: coi như không rõ vị trí (bám theo chuột), không bám vào mép màn hình.
+    const bad = !(nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1.02);
+    this.caret = { active, noPos: !!noPos || bad, x: clamp(nx, 0, 1), y: clamp(ny, 0, 1) };
     if (active && this.bottomInset > 0) { const p = this.typingPoint(); this.followCursor(p.x, p.y, 90); }
   }
 

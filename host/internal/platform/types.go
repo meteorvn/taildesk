@@ -106,6 +106,7 @@ var keyMap = map[string]Key{
 type Caret struct {
 	Active  bool
 	X, Y, H int
+	NoRect  bool // ứng dụng có con trỏ nhập nhưng không báo vị trí (khung 0×0) – không dùng được toạ độ
 }
 
 // FocusField là ô đang nhận bàn phím trên host (hỏi qua UI Automation).

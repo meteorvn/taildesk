@@ -551,16 +551,11 @@ func (s *Session) cursorLoop() {
 		tick++
 		// Khoảng 100 ms một lần: báo client khi người dùng đang ở ô nhập chữ (để tự hiện bàn phím).
 		if tick%12 == 0 {
-			cr := platform.GetCaret()
-			noPos := false
-			if !cr.Active && s.focusWatch.Load() {
-				// Ứng dụng không có con trỏ nhập kiểu cũ (Chrome, Edge, Electron…): dùng ô đang nhận bàn phím.
-				if f, _ := s.focus.Load().(platform.FocusField); f.Editable {
-					cr = platform.Caret{Active: true, X: f.X, Y: f.Y, H: f.H}
-					// Ô lớn (cả trang soạn thảo) hoặc không rõ vị trí: không biết đang gõ ở dòng nào → để thiết bị bám theo con trỏ chuột.
-					noPos = f.H <= 0 || f.H > 140
-				}
-			}
+			s.mu.Lock()
+			curMon := s.mon
+			s.mu.Unlock()
+			f, _ := s.focus.Load().(platform.FocusField)
+			cr, noPos := pickCaret(platform.GetCaret(), f, s.focusWatch.Load(), curMon)
 			if cr.Active != lastCaret.Active || noPos != lastNoPos || (cr.Active && (abs(cr.X-lastCaret.X) > 4 || abs(cr.Y-lastCaret.Y) > 4)) {
 				s.mu.Lock()
 				mon := s.mon

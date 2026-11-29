@@ -35,6 +35,11 @@ func GetCaret() Caret {
 	if r, _, _ := procGetGUIThreadInfo.Call(tid, uintptr(unsafe.Pointer(&gi))); r == 0 || gi.HwndCaret == 0 {
 		return Caret{}
 	}
+	rc := gi.RcCaret
+	if rc.Left == 0 && rc.Top == 0 && rc.Right == 0 && rc.Bottom == 0 {
+		// Nhiều ứng dụng đặt con trỏ nhưng để khung trống: ClientToScreen sẽ ra góc trên-trái của cửa sổ (sai).
+		return Caret{Active: true, NoRect: true}
+	}
 	p := point{gi.RcCaret.Left, gi.RcCaret.Top}
 	procClientToScreen.Call(gi.HwndCaret, uintptr(unsafe.Pointer(&p)))
 	h := int(gi.RcCaret.Bottom - gi.RcCaret.Top)
