@@ -326,6 +326,8 @@ type MediaPipe struct {
 	lastPkt atomic.Int64 // unix nano của gói gần nhất
 	closed  bool
 	stderr  []string
+
+	boostLogged bool
 }
 
 func newMediaPipe(name, ff string, gapTS, rate uint32, onPacket func(*rtp.Packet), logf func(string, ...any)) (*MediaPipe, error) {
@@ -381,6 +383,10 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 		return err
 	}
 	platform.AttachKillJob(cmd.Process.Pid)
+	if r := platform.BoostChild(cmd.Process.Pid); r != "" && !m.boostLogged {
+		m.boostLogged = true
+		m.logf("Ưu tiên %s: CPU cao, %s", m.name, r)
+	}
 	m.cmd = cmd
 	m.mu.Unlock()
 

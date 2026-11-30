@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.3.0';
+const VERSION = '1.3.1';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,15 +15,20 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: 'auto', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true,
+  autoKeyboard: 'auto', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true, dragOut: true, lite: 'auto', autoAdapt: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
-const saveSettings = () => api.LS.set('td.settings', settings);
+const saveSettings = () => { api.LS.set('td.settings', settings); applyLite(); };
+// Chế độ nhẹ: tắt hiệu ứng làm mờ/đổ bóng/chuyển động (tốn GPU khi chồng lên video) trên máy yếu như Chromebook ARM.
+const weakDevice = /CrOS/.test(navigator.userAgent) && /aarch64|arm/i.test(navigator.userAgent) || (navigator.hardwareConcurrency || 8) <= 4;
+const liteOn = () => settings.lite === 'on' || (settings.lite !== 'off' && weakDevice);
+function applyLite() { document.body.classList.toggle('lite', liteOn()); }
 // Mã của tab/cửa sổ này: kết nối lại từ đúng tab thì thay phiên cũ, tab khác thì chạy song song (xem handleSession trên host).
 const TAB = (() => { const fresh = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join(''); try { if (new URLSearchParams(location.search).get('dual')) { const v = fresh(); sessionStorage.setItem('td.tab', v); return v; } /* cửa sổ mở bằng window.open thừa hưởng sessionStorage của cửa sổ gốc: phải đổi mã */ return sessionStorage.getItem('td.tab') || (() => { const v = [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join(''); sessionStorage.setItem('td.tab', v); return v; })(); } catch { return Math.random().toString(16).slice(2, 14); } })();
 // Chống xé hình: "auto" bật khi bitrate thấp (≤ 10 Mbps)
 const smoothOn = (mode = settings.smooth, kbps = settings.kbps) => mode === 'on' || (mode === 'auto' && kbps <= 10000);
 const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
+applyLite();
 const AUDIO_OUT = [['client', '📱 Thiết bị này'], ['host', '🖥️ Máy tính'], ['both', 'Cả hai']];
 
 // Độ phân giải thật của màn hình thiết bị (điểm ảnh vật lý, số chẵn; thiết bị cảm ứng tính theo chiều ngang).
@@ -337,6 +342,10 @@ async function settingsSheet() {
     <div class="field"><label>Bút stylus</label>${seg('penMode', [['ink', 'Bút (lực nhấn, nghiêng)'], ['mouse', 'Như chuột']], settings.penMode)}
       <div class="hint">“Bút” dùng Windows Ink: có lực nhấn cho Photoshop, Krita, Clip Studio, OneNote…</div></div>
     <label class="switch"><span>Chuột rời khung ở mép màn hình<small>Ở chế độ game (khoá chuột), đẩy con trỏ ra khỏi mép màn hình máy tính sẽ tự thả chuột để bạn sang cửa sổ/màn hình khác của thiết bị này.</small></span><input type="checkbox" name="edgeRelease" ${settings.edgeRelease !== false ? 'checked' : ''}></label>
+    <label class="switch"><span>Kéo thả sang cửa sổ/màn hình khác<small>Đang giữ nút chuột mà kéo ra ngoài khung, con trỏ trên máy tính đi tiếp sang màn hình bên cạnh (dùng khi mở 2 cửa sổ cho 2 màn hình).</small></span><input type="checkbox" name="dragOut" ${settings.dragOut !== false ? 'checked' : ''}></label>
+    <div class="field"><label>Chế độ nhẹ (máy yếu, Chromebook ARM)</label>${seg('lite', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], settings.lite)}
+      <div class="hint">Tắt hiệu ứng làm mờ, đổ bóng và chuyển động để dành sức cho việc giải mã hình. Tự động: bật trên Chromebook ARM và máy ít nhân.</div></div>
+    <label class="switch"><span>Tự giảm tải khi thiết bị giải mã không kịp<small>Nếu hình giật vì thiết bị này xử lý chưa kịp, tự hạ dần độ phân giải rồi số khung hình/giây. Không áp dụng khi nghẽn ở máy tính hay mạng.</small></span><input type="checkbox" name="autoAdapt" ${settings.autoAdapt !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay một nét mờ tại đầu bút trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
     <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}
@@ -545,7 +554,7 @@ async function connect(h, opts = {}) {
   });
   session.addEventListener('shape', e => input.onShape(e.detail));
   session.addEventListener('stats', e => { session.hostStats = e.detail; });
-  session.addEventListener('clientstats', () => renderStats());
+  session.addEventListener('clientstats', () => { renderStats(); autoAdapt(); });
   session.addEventListener('clip', e => onClip(e.detail));
   session.addEventListener('needunmute', () => {
     toast('Chạm vào màn hình để bật âm thanh', 4000);
@@ -628,6 +637,29 @@ function onHello(h) {
     else screen.orientation?.lock?.(land ? 'landscape' : 'portrait').catch(() => {});
   }
   renderStats();
+}
+
+// Tự giảm tải: chỉ khi thiết bị này giải mã/hiển thị không kịp (giải mã chậm hoặc rớt khung dù mạng không mất gói).
+// Hạ dần độ phân giải (tối đa 3 bước), sau đó hạ khung hình xuống 30. Thay đổi chỉ áp dụng cho phiên này, không ghi đè cài đặt.
+let adapt = { bad: 0, steps: 0, last: 0, sess: null };
+function autoAdapt() {
+  if (!session || settings.autoAdapt === false || document.hidden) return;
+  if (adapt.sess !== session) adapt = { bad: 0, steps: 0, last: performance.now(), sess: session };
+  const c = session.stats || {};
+  if (!c.fps || c.loss > 1.5) { adapt.bad = 0; return; }
+  const target = +(session.curFps || hello?.fps || settings.fps) || 60;
+  const frameMs = 1000 / target;
+  const slow = c.decodeMs > frameMs * 0.8 || (c.dropped > 0 && c.dropped / Math.max(c.fps + c.dropped, 1) > 0.08) || (c.fps < target * 0.7 && c.hw === false);
+  adapt.bad = slow ? adapt.bad + 1 : Math.max(0, adapt.bad - 1);
+  if (adapt.bad < 5 || performance.now() - adapt.last < 8000 || adapt.steps >= 4) return;
+  adapt.bad = 0; adapt.last = performance.now(); adapt.steps++;
+  let fps = target, maxH = c.h || hello?.height || 1080, maxW = 0, what;
+  if (adapt.steps <= 3 && maxH > 540) { maxH = Math.max(540, Math.round(maxH * 0.75 / 2) * 2); maxW = Math.round(maxH * ((c.w || 16) / (c.h || 9)) / 2) * 2; what = `${maxW}×${maxH}`; }
+  else if (target > 30) { fps = 30; maxH = c.h; maxW = c.w; what = '30 khung/giây'; }
+  else return;
+  session.curFps = fps;
+  session.send(['q', { fps, kbps: hello?.kbps || settings.kbps, mode: hello?.mode || settings.mode, maxW, maxH, colorAccurate: settings.colorAccurate, drawCursor: settings.drawCursor, smooth: smoothOn(), zeroDelay: settings.smooth !== 'on', audioOut: settings.audioOut }]);
+  toast(`Thiết bị này giải mã chưa kịp, đã tự giảm xuống ${what} để hình mượt. (Tắt trong Cài đặt nếu không muốn)`, 5000);
 }
 
 function renderStats() {
@@ -971,15 +1003,34 @@ async function onClip(text) {
 }
 
 // ---------- Toàn màn hình, giữ màn hình sáng ----------
+// Khoá phím (Keyboard Lock) để Esc, Alt+Tab, Win… đi sang máy tính thay vì thoát toàn màn hình. Chỉ hoạt động khi đang toàn màn hình
+// và có thể bị mất khi trình duyệt đổi trạng thái, nên đặt lại mỗi lần vào toàn màn hình và mỗi lần chạm/bấm phím nếu chưa có.
+let kbLocked = false, kbWarned = false, kbHinted = false;
+async function lockKeys() {
+  if (!document.fullscreenElement || window.TailDeskNative) return;
+  try {
+    await navigator.keyboard.lock();
+    kbLocked = true;
+    if (!kbHinted) { kbHinted = true; toast('Toàn màn hình: phím Esc được gửi sang máy tính. Thoát toàn màn hình bằng Ctrl+Alt+Shift+F (hoặc giữ Esc 2 giây).', 6500); }
+  } catch {
+    kbLocked = false;
+    if (!kbWarned) { kbWarned = true; toast('Trình duyệt không cho giữ phím Esc nên Esc sẽ thoát toàn màn hình. Hãy dùng F11 (hoặc phím toàn màn hình của Chromebook) để toàn màn hình thay cho nút này.', 8000); }
+  }
+}
 async function enterFullscreen() {
   if (window.TailDeskNative) return; // app Android tự toàn màn hình
   try {
     if (!document.fullscreenElement) await document.documentElement.requestFullscreen({ navigationUI: 'hide' });
-    await navigator.keyboard?.lock?.(); // bắt cả phím Win, Alt+Tab, Esc (Chrome/Chromebook)
   } catch {}
+  await lockKeys();
 }
 function toggleFullscreen() { document.fullscreenElement ? document.exitFullscreen().catch(() => {}) : enterFullscreen(); }
-document.addEventListener('fullscreenchange', () => { $('#tbFull').classList.toggle('on', !!document.fullscreenElement); setTimeout(() => input?.applyView(), 100); });
+document.addEventListener('fullscreenchange', () => {
+  $('#tbFull').classList.toggle('on', !!document.fullscreenElement);
+  setTimeout(() => input?.applyView(), 100);
+  if (document.fullscreenElement) lockKeys(); else { kbLocked = false; try { navigator.keyboard?.unlock?.(); } catch {} }
+});
+for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, () => { if (document.fullscreenElement && !kbLocked && kbHinted !== null) lockKeys(); }, true);
 async function requestWakeLock() { try { wakeLock = await navigator.wakeLock?.request('screen'); } catch {} }
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible' && session) requestWakeLock();

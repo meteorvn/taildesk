@@ -22,7 +22,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.3.0"
+var Version = "1.3.1"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -285,6 +285,7 @@ func main() {
 	flag.Parse()
 
 	platform.EnableDPIAwareness()
+	tuneNote := platform.TuneSelf()
 	exe, _ := os.Executable()
 	exeDir := filepath.Dir(exe)
 
@@ -353,6 +354,9 @@ func main() {
 		os.Exit(1)
 	}
 	plainLn, tlsLn := splitTLS(ln)
+	if tuneNote != "" {
+		a.logf("Ưu tiên cho TailDesk: %s", tuneNote)
+	}
 	a.logf("TailDesk %s đang chạy: cổng %d (HTTP + HTTPS) và %d (UDP)", Version, c.Port, c.UDPPort)
 	go func() {
 		if err := srv.Serve(tls.NewListener(tlsLn, a.tls.config())); err != nil && err != http.ErrServerClosed {

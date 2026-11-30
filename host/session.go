@@ -643,8 +643,14 @@ func (s *Session) toScreen(nx, ny float64) (int, int) {
 	s.mu.Lock()
 	m := s.mon
 	s.mu.Unlock()
-	nx = math.Max(0, math.Min(1, nx))
-	ny = math.Max(0, math.Min(1, ny))
+	if nx < 0 || nx > 1 || ny < 0 || ny > 1 {
+		// Đang kéo thả và con trỏ đã ra ngoài khung của cửa sổ này: cho đi tiếp sang màn hình bên cạnh trên máy host,
+		// chỉ giới hạn trong toàn bộ vùng desktop.
+		vx, vy, vw, vh := platform.VirtualScreen()
+		x := m.X + int(math.Round(nx*float64(m.W-1)))
+		y := m.Y + int(math.Round(ny*float64(m.H-1)))
+		return max(vx, min(vx+vw-1, x)), max(vy, min(vy+vh-1, y))
+	}
 	return m.X + int(math.Round(nx*float64(m.W-1))), m.Y + int(math.Round(ny*float64(m.H-1)))
 }
 

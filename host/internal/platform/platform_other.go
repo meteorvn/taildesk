@@ -20,6 +20,8 @@ import (
 var errUnsupported = errors.New("chỉ hỗ trợ Windows")
 
 func EnableDPIAwareness()        {}
+func TuneSelf() string           { return "" }
+func BoostChild(int) string      { return "" }
 func SingleInstance(string) bool { return true }
 func ListMonitors() ([]Monitor, error) {
 	ms := []Monitor{{Name: "Màn hình 1", Device: `\\.\DISPLAY1`, W: 1920, H: 1080, Primary: true, Vendor: "other"}}

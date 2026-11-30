@@ -73,6 +73,11 @@ export class InputController {
     const s = Math.min(W / vw, H / vh);
     return { left: (W - vw * s) / 2, top: (H - vh * s) / 2, width: vw * s, height: vh * s };
   }
+  // Như toNorm nhưng không cắt ở mép khung: dùng khi đang giữ nút chuột (kéo thả) để kéo tiếp sang cửa sổ/màn hình khác.
+  toNormFree(cx, cy) {
+    const r = this.contentRect();
+    return { x: clamp((cx - r.left) / r.width, -3, 4), y: clamp((cy - r.top) / r.height, -3, 4) };
+  }
   toNorm(cx, cy) {
     const r = this.contentRect();
     return { x: clamp((cx - r.left) / r.width, 0, 1), y: clamp((cy - r.top) / r.height, 0, 1), inside: cx >= r.left && cy >= r.top && cx <= r.left + r.width && cy <= r.top + r.height };
@@ -307,7 +312,8 @@ export class InputController {
   }
   mouseMove(e) {
     if (this.locked) { this.moveRel(e.movementX, e.movementY); return; }
-    const p = this.toNorm(e.clientX, e.clientY);
+    const drag = (e.buttons & 7) && this.settings.dragOut !== false; // đang kéo: cho vượt khung (host đưa sang màn hình bên cạnh)
+    const p = drag ? this.toNormFree(e.clientX, e.clientY) : this.toNorm(e.clientX, e.clientY);
     this.moveAbs(p.x, p.y);
   }
   pointerUp(e, cancel) {

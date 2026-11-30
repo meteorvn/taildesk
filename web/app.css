@@ -177,3 +177,8 @@ body.touch:not(.has-mouse) .mouse-only { display: none; }
 .fab svg { width: 22px; height: 22px; }
 #stream:has(#toolbar:not(.hidden)) .fab { opacity: 1; background: var(--accent); }
 #stream:has(#keybar:not(.hidden)) .fab { top: calc(10px + var(--safe-t)) !important; }
+
+/* Chế độ nhẹ: bỏ làm mờ nền, đổ bóng và chuyển động trên máy yếu để GPU dành cho giải mã video. */
+body.lite *, body.lite *::before, body.lite *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transition: none !important; animation-duration: .01ms !important; }
+body.lite .toolbar, body.lite .toast, body.lite .float-btn { box-shadow: none !important; }
+body.lite .backdrop { background: #000b; }
