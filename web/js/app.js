@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.2.9';
+const VERSION = '1.3.0';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,10 +15,12 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: 'auto', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true,
+  autoKeyboard: 'auto', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => api.LS.set('td.settings', settings);
+// Mã của tab/cửa sổ này: kết nối lại từ đúng tab thì thay phiên cũ, tab khác thì chạy song song (xem handleSession trên host).
+const TAB = (() => { const fresh = () => [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join(''); try { if (new URLSearchParams(location.search).get('dual')) { const v = fresh(); sessionStorage.setItem('td.tab', v); return v; } /* cửa sổ mở bằng window.open thừa hưởng sessionStorage của cửa sổ gốc: phải đổi mã */ return sessionStorage.getItem('td.tab') || (() => { const v = [...crypto.getRandomValues(new Uint8Array(6))].map(b => b.toString(16).padStart(2, '0')).join(''); sessionStorage.setItem('td.tab', v); return v; })(); } catch { return Math.random().toString(16).slice(2, 14); } })();
 // Chống xé hình: "auto" bật khi bitrate thấp (≤ 10 Mbps)
 const smoothOn = (mode = settings.smooth, kbps = settings.kbps) => mode === 'on' || (mode === 'auto' && kbps <= 10000);
 const cmpVer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) - (y[i] || 0); return 0; };
@@ -334,6 +336,7 @@ async function settingsSheet() {
     <div class="field"><label>Cảm ứng điều khiển như</label>${seg('touchMode', [['touchpad', 'Touchpad laptop'], ['touch', 'Màn hình cảm ứng']], settings.touchMode)}</div>
     <div class="field"><label>Bút stylus</label>${seg('penMode', [['ink', 'Bút (lực nhấn, nghiêng)'], ['mouse', 'Như chuột']], settings.penMode)}
       <div class="hint">“Bút” dùng Windows Ink: có lực nhấn cho Photoshop, Krita, Clip Studio, OneNote…</div></div>
+    <label class="switch"><span>Chuột rời khung ở mép màn hình<small>Ở chế độ game (khoá chuột), đẩy con trỏ ra khỏi mép màn hình máy tính sẽ tự thả chuột để bạn sang cửa sổ/màn hình khác của thiết bị này.</small></span><input type="checkbox" name="edgeRelease" ${settings.edgeRelease !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay một nét mờ tại đầu bút trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
     <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}
@@ -417,7 +420,8 @@ function showView(name) {
   window.TailDeskNative?.setStreaming?.(name === 'stream');
 }
 
-async function connect(h) {
+let lastConn = { display: 'clone' }; // cách đang kết nối (để mở cửa sổ màn hình thứ hai giống hệt)
+async function connect(h, opts = {}) {
   if (session) return;
   showView('stream');
   setConn(`Đang kết nối tới ${h.name || h.address}…`, `${h.address}:${h.port || 41990}`);
@@ -432,7 +436,9 @@ async function connect(h) {
     if (!inf.authorized) return endSession('Ghép nối chưa thành công');
   }
   curHost = h; curInfo = inf;
-  if (inf.busy) {
+  if (inf.busy && inf.multi) {
+    toast(`Máy đang có ${inf.sessions || 1} phiên khác – phiên này chạy song song`, 2500);
+  } else if (inf.busy) {
     const go = await openSheet(`<h2>Máy đang được điều khiển</h2><p class="sub">Một thiết bị khác đang kết nối tới ${esc(inf.name)}. Tiếp tục sẽ ngắt kết nối của thiết bị đó.</p>
       <div class="sheet-actions"><button class="btn ghost" data-v="0">Huỷ</button><button class="btn" data-v="1">Tiếp tục</button></div>`,
     (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => close(b.dataset.v === '1')));
@@ -443,7 +449,8 @@ async function connect(h) {
 
   // Xem màn hình có sẵn của PC, hay thêm một màn hình phụ ảo đúng độ phân giải của thiết bị này?
   let display = 'clone';
-  if (inf.virtualDisplay) {
+  if (opts.display) display = inf.virtualDisplay || opts.display === 'clone' ? opts.display : 'clone';
+  else if (inf.virtualDisplay) {
     display = settings.displayMode;
     if (display === 'ask') {
       display = await openSheet(`<h2>Kết nối tới ${esc(inf.name)}</h2><p class="sub">Bạn muốn dùng thiết bị này thế nào?</p>
@@ -451,6 +458,7 @@ async function connect(h) {
           <button data-v="clone">🖥️ <span><b>Xem màn hình của máy tính</b><br><small style="color:var(--muted)">Thấy và điều khiển đúng màn hình đang có</small></span></button>
           <button data-v="only">🔒 <span><b>Chỉ dùng màn hình ảo</b><br><small style="color:var(--muted)">Tắt màn hình thật của máy tính trong lúc điều khiển, tự bật lại khi ngắt kết nối</small></span></button>
           <button data-v="extend">➕ <span><b>Thêm màn hình phụ</b><br><small style="color:var(--muted)">Thiết bị này thành màn hình mở rộng ${clientScreen().join('×')}, tự gỡ khi ngắt kết nối</small></span></button>
+          ${canOpenWindow() ? `<button data-v="dual">🖥️🖥️ <span><b>Dùng 2 màn hình ảo</b><br><small style="color:var(--muted)">Thiết bị có 2 màn hình: mở thêm một cửa sổ cho màn hình thứ hai. Tắt màn hình thật, chỉ dùng 2 màn hình ảo</small></span></button>` : ''}
         </div>
         <label class="switch" style="margin-top:10px"><span>Nhớ lựa chọn này</span><input type="checkbox" id="rememberDisp"></label>`,
       (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => {
@@ -458,6 +466,7 @@ async function connect(h) {
         close(b.dataset.v);
       }));
       if (!display) return endSession();
+      if (display === 'dual') { display = 'only'; opts.dual = true; openSecondScreen({ host: h, display: 'only' }); }
     }
   } else if (settings.displayMode === 'extend' || settings.displayMode === 'only') {
     toast('Máy tính chưa cài màn hình ảo nên sẽ xem màn hình có sẵn. Chạy lại bộ cài TailDesk và chọn mục “Màn hình ảo”.', 5000);
@@ -468,7 +477,8 @@ async function connect(h) {
   const audio = true; // luôn mở đường tiếng: đổi nơi phát giữa phiên không phải kết nối lại
   const audioEl = $('#audio');
   video.muted = true; audioEl.muted = settings.audioOut === 'host';
-  session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH });
+  lastConn = { display, monitor: opts.monitor };
+  const mySession = session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH, tab: TAB, monitor: opts.monitor ?? settings.monitor });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
   input = new InputController({
@@ -552,10 +562,42 @@ async function connect(h) {
     const res = await session.start(video, audioEl);
     setConn(`Đang kết nối tới ${inf.name}…`, `Codec ${res.codec.toUpperCase()} · đang chờ hình đầu tiên`);
     video.addEventListener('playing', () => setConn('', '', false), { once: true });
-    setTimeout(() => { if (session && !session.closed && session.pc?.connectionState !== 'connected') session.close('Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 41998 trên máy host.'); }, 15000);
+    // Chỉ xét đúng phiên này: nếu bạn đã ngắt và kết nối lại trong lúc chờ thì phiên mới không được bị đóng nhầm.
+    setTimeout(() => {
+      if (session !== mySession || mySession.closed || mySession.pc?.connectionState === 'connected') return;
+      if (!opts.retry) { // lần đầu: thử lại một lần trước khi báo lỗi (đường truyền đôi khi cần thêm một lượt)
+        mySession.close('');
+        setTimeout(() => connect(h, { ...opts, retry: true, display: opts.display || (display !== 'clone' ? display : 'clone') }), 400);
+        return;
+      }
+      mySession.close(inf.udpOk === false
+        ? 'Cổng UDP 41998 trên máy host đang bị chương trình khác giữ. Khởi động lại TailDesk trên máy đó rồi thử lại.'
+        : 'Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 41998 trên máy host.');
+    }, 15000);
   } catch (e) {
     endSession(e.status === 415 ? 'Thiết bị này và máy tính không có codec chung. Thử chọn H.264 trong Cài đặt.' : e.message);
   }
+}
+
+// ---------- Cửa sổ màn hình thứ hai (mỗi cửa sổ một phiên, một màn hình) ----------
+const canOpenWindow = () => !api.env.native && typeof window.open === 'function';
+async function openSecondScreen({ host = curHost, display = lastConn.display } = {}) {
+  if (!host) return;
+  const n = hello?.monitors?.length || curInfo?.monitors?.length || 1;
+  // Xem màn hình có sẵn: cửa sổ thứ hai xem màn hình kế tiếp. Màn hình ảo: mỗi cửa sổ tự tạo màn hình ảo của mình.
+  const mon = display === 'clone' ? ((hello?.current ?? 0) + 1) % Math.max(n, 1) : -1;
+  const url = `${location.origin}${location.pathname}?dual=1&host=${encodeURIComponent(host.id)}&display=${display}&mon=${mon}`;
+  let feat = 'popup=yes,width=1280,height=720';
+  try { // đặt cửa sổ lên màn hình còn lại của thiết bị (cần cho phép "quản lý cửa sổ" một lần)
+    if (window.getScreenDetails) {
+      const d = await window.getScreenDetails();
+      const other = d.screens.find(s => s !== d.currentScreen);
+      if (other) feat = `popup=yes,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
+    }
+  } catch {}
+  const w = window.open(url, '_blank', feat);
+  if (!w) toast('Trình duyệt chặn cửa sổ mới. Cho phép cửa sổ bật lên (pop-up) cho trang này rồi bấm “Màn hình 2” trên thanh công cụ.', 7000);
+  else toast('Đã mở cửa sổ thứ hai. Kéo nó sang màn hình còn lại rồi bấm toàn màn hình (F11).', 5000);
 }
 
 function onHello(h) {
@@ -867,6 +909,7 @@ function onMediaInfo(m) {
   else if (m.display) toast(m.display.startsWith('ok:') ? `➕ Đã thêm màn hình phụ ${m.display.slice(3)}. Kéo cửa sổ trên máy tính sang màn hình này để dùng.` : 'Không thêm được màn hình phụ, đang xem màn hình có sẵn. ' + m.display, 6000);
 }
 $('#tbMedia').onclick = () => mediaSheet();
+$('#tbDual').onclick = () => { toggleToolbar(false); openSecondScreen(); };
 $('#tbClip').onclick = () => clipSheet();
 $('#btnCancelConn').onclick = () => endSession();
 
@@ -974,6 +1017,14 @@ $('#tbStats').classList.toggle('on', settings.showStats);
   if (q.get('https')) {
     history.replaceState(null, '', location.pathname);
     toast('Đang ở bản HTTPS. Bấm “Kết nối”, sau đó mở “Âm thanh, camera” trên thanh công cụ.', 6000);
+  }
+  if (q.get('dual')) { // cửa sổ màn hình thứ hai: tự kết nối tới cùng máy với cách đã chọn ở cửa sổ đầu
+    const hid = q.get('host'), disp = q.get('display') || 'clone', mon = +q.get('mon');
+    history.replaceState(null, '', location.pathname);
+    try {
+      const h = (await api.listHosts()).find(x => x.id === hid);
+      if (h) connect(h, { display: disp, monitor: mon >= 0 ? mon : undefined, second: true });
+    } catch {}
   }
   if (q.get('add')) {
     const [addr, port] = q.get('add').split(/:(?=\d+$)/);

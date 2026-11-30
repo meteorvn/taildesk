@@ -204,7 +204,22 @@ export class InputController {
   // ---------- Gửi ----------
   // Vị trí chuột được gửi NGAY (không chờ tới khung hình kế tiếp), tối đa 250 lần/giây.
   moveAbs(x, y) { this.pendingMove = [x, y]; this.schedule(); }
-  moveRel(dx, dy) { this.pendingRel[0] += dx; this.pendingRel[1] += dy; this.schedule(); }
+  moveRel(dx, dy) {
+    if (this.edgeEscape(dx, dy)) return;
+    this.pendingRel[0] += dx; this.pendingRel[1] += dy; this.schedule();
+  }
+  // Đang khoá chuột mà con trỏ máy tính đã ở sát mép và vẫn bị đẩy ra ngoài một đoạn → thả chuột để sang cửa sổ/màn hình khác.
+  edgeEscape(dx, dy) {
+    if (!this.locked || this.settings.edgeRelease === false || !this.host.visible) { this.edgeAcc = [0, 0]; return false; }
+    const e = this.edgeAcc ||= [0, 0], p = this.host, m = 0.004;
+    e[0] = (p.x <= m && dx < 0) || (p.x >= 1 - m && dx > 0) ? e[0] + Math.abs(dx) : 0;
+    e[1] = (p.y <= m && dy < 0) || (p.y >= 1 - m && dy > 0) ? e[1] + Math.abs(dy) : 0;
+    if (e[0] < 140 && e[1] < 140) return false;
+    this.edgeAcc = [0, 0];
+    this.unlockPointer();
+    this.showHint('Con trỏ đã rời khung – di chuyển sang màn hình khác', 1600);
+    return true;
+  }
   schedule() {
     const wait = 4 - (now() - this._lastFlush);
     if (wait <= 0) this.flush();

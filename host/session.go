@@ -66,8 +66,6 @@ type Session struct {
 	focus       atomic.Value // platform.FocusField mới nhất
 	pads        *platform.Gamepads
 	padErr      bool
-	mutedHost   bool // đã tắt tiếng loa host (âm thanh chỉ phát trên thiết bị)
-	prevMute    bool
 	stats       SessionStats
 }
 
@@ -181,6 +179,18 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		return nil, nil, errNoCodec
 	}
 	monitors, err := platform.ListMonitors()
+	// Vừa ngắt một phiên "chỉ dùng màn hình ảo" xong (màn hình thật còn đang tắt, màn hình ảo đã rút) mà kết nối lại ngay:
+	// danh sách màn hình tạm rỗng. Bật lại màn hình thật và chờ thay vì báo lỗi.
+	for try := 0; err == nil && len(monitors) == 0 && try < 8; try++ {
+		if try == 1 {
+			a.restoreDisplaysNow()
+		}
+		time.Sleep(500 * time.Millisecond)
+		monitors, err = platform.ListMonitors()
+	}
+	if err == nil && len(monitors) == 0 {
+		err = errors.New("Windows chưa báo màn hình nào đang bật – thử lại sau vài giây")
+	}
 	if err != nil {
 		return nil, nil, err
 	}
@@ -261,6 +271,17 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		}
 	})
 	pc.OnTrack(func(t *webrtc.TrackRemote, r *webrtc.RTPReceiver) { go sess.onRemoteTrack(t, r) })
+	pc.OnICEConnectionStateChange(func(st webrtc.ICEConnectionState) {
+		a.logf("Phiên %s ICE: %s", sess.ID, st.String())
+		switch st {
+		case webrtc.ICEConnectionStateConnected:
+			if sel, err := pc.SCTP().Transport().ICETransport().GetSelectedCandidatePair(); err == nil && sel != nil && sel.Local != nil && sel.Remote != nil {
+				a.logf("Phiên %s đường truyền: máy host %s:%d ↔ thiết bị %s:%d (%s)", sess.ID, sel.Local.Address, sel.Local.Port, sel.Remote.Address, sel.Remote.Port, sel.Remote.Typ.String())
+			}
+		case webrtc.ICEConnectionStateFailed:
+			a.logf("Phiên %s: ICE thất bại – %s", sess.ID, iceSummary(offer.SDP, pc.LocalDescription().SDP))
+		}
+	})
 	pc.OnConnectionStateChange(func(st webrtc.PeerConnectionState) {
 		a.logf("Phiên %s (%s): %s", sess.ID, caller.Name, st.String())
 		switch st {
@@ -290,6 +311,16 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	select {
 	case <-gather:
 	case <-time.After(3 * time.Second):
+	}
+	// Không có địa chỉ nào để thiết bị gửi tới thì kết nối chắc chắn thất bại sau 15 giây: báo ngay nguyên nhân.
+	if !strings.Contains(pc.LocalDescription().SDP, "a=candidate:") {
+		a.logf("Phiên %s: máy host không có địa chỉ mạng hợp lệ (LAN %v, Tailscale %v) – kiểm tra mạng/Tailscale trên máy host", sess.ID, cfg.AllowLAN, cfg.AllowTailscale)
+		return fail(errors.New("Máy host chưa có địa chỉ mạng hợp lệ (LAN/Tailscale chưa sẵn sàng). Kiểm tra mạng hoặc Tailscale trên máy host rồi thử lại."))
+	}
+
+	a.logf("Phiên %s (%s): %s", sess.ID, caller.Name, iceSummary(offer.SDP, pc.LocalDescription().SDP))
+	if a.udpErr != "" {
+		a.logf("Phiên %s: cảnh báo – cổng UDP %d không mở được (%s)", sess.ID, cfg.UDPPort, a.udpErr)
 	}
 
 	// Khởi động bộ chụp/mã hoá hình.
@@ -784,12 +815,10 @@ func (s *Session) close(reason string) {
 	s.cancel()
 	s.inj.Close()
 	s.vdisplay.Remove()
-	if s.onlyMode {
-		s.app.restoreDisplaysLater() // bật lại màn hình thật
-	}
+	s.app.releaseOnly(s, false) // phiên cuối dùng "chỉ màn hình ảo" rời đi → bật lại màn hình thật
 	s.mu.Lock()
-	pads, cam, muted, prev := s.pads, s.cam, s.mutedHost, s.prevMute
-	s.pads, s.cam, s.mutedHost = nil, nil, false
+	pads, cam := s.pads, s.cam
+	s.pads, s.cam = nil, nil
 	s.mu.Unlock()
 	if pads != nil {
 		pads.Close()
@@ -797,10 +826,13 @@ func (s *Session) close(reason string) {
 	if cam != nil {
 		cam.Close()
 	}
-	s.app.restoreMic(s) // trả lại micro mặc định nếu phiên này đang mượn
-	if muted {
-		platform.SetSpeakerMute(prev) // trả lại trạng thái loa như trước khi kết nối
+	s.app.mu.Lock()
+	if s.app.camOwner == s {
+		s.app.camOwner = nil
 	}
+	s.app.mu.Unlock()
+	s.app.restoreMic(s) // trả lại micro mặc định nếu phiên này đang mượn
+	s.app.hostMute(s, false) // trả lại trạng thái loa như trước khi kết nối (nếu không còn phiên nào cần tắt)
 	if s.vpipe != nil {
 		s.vpipe.Close()
 	}
@@ -818,23 +850,36 @@ func (s *Session) close(reason string) {
 func (s *Session) applyAudioOut() {
 	s.mu.Lock()
 	want := s.settings.Audio && s.settings.AudioOut == "client"
-	muted, prev := s.mutedHost, s.prevMute
 	s.mu.Unlock()
-	switch {
-	case want && !muted:
-		p, err := platform.SetSpeakerMute(true)
-		if err != nil {
-			s.app.logf("Không tắt được tiếng loa máy host: %v", err)
-			return
+	s.app.hostMute(s, want)
+}
+
+// hostMute: phiên s muốn (want) hoặc không muốn loa máy host bị tắt tiếng. Nhiều phiên dùng chung một trạng thái:
+// loa chỉ được bật lại (đúng như trước khi kết nối) khi không còn phiên nào cần tắt.
+func (a *App) hostMute(s *Session, want bool) {
+	a.muteMu.Lock()
+	defer a.muteMu.Unlock()
+	if want == a.muteUsers[s] {
+		return
+	}
+	if want {
+		if len(a.muteUsers) == 0 {
+			prev, err := platform.SetSpeakerMute(true)
+			if err != nil {
+				a.logf("Không tắt được tiếng loa máy host: %v", err)
+				return
+			}
+			a.mutePrev = prev
 		}
-		s.mu.Lock()
-		s.mutedHost, s.prevMute = true, p
-		s.mu.Unlock()
-	case !want && muted:
-		platform.SetSpeakerMute(prev)
-		s.mu.Lock()
-		s.mutedHost = false
-		s.mu.Unlock()
+		if a.muteUsers == nil {
+			a.muteUsers = map[*Session]bool{}
+		}
+		a.muteUsers[s] = true
+		return
+	}
+	delete(a.muteUsers, s)
+	if len(a.muteUsers) == 0 {
+		platform.SetSpeakerMute(a.mutePrev)
 	}
 }
 
@@ -909,6 +954,8 @@ func (s *Session) firstStart() {
 // only = tắt thêm các màn hình thật. Nếu có bước nào không thành, phiên tiếp tục ở chế độ xem màn hình
 // có sẵn và thiết bị được báo rõ lý do.
 func (s *Session) addVirtualDisplay(only bool) {
+	s.app.vdMu.Lock() // hai cửa sổ cùng xin màn hình ảo: xong phiên này mới tới phiên kia (kẻo tắt nhầm màn hình ảo của nhau)
+	defer s.app.vdMu.Unlock()
 	w, h := s.settings.ClientW&^1, s.settings.ClientH&^1
 	if w < 640 || h < 480 || w > 3840 || h > 2160 {
 		w, h = 1920, 1080
@@ -924,7 +971,7 @@ func (s *Session) addVirtualDisplay(only bool) {
 		return
 	}
 	if only {
-		if !s.app.disableOtherDisplays(vd.Device) {
+		if !s.app.disableOtherDisplays(s, vd.Device) {
 			s.app.logf("Màn hình ảo: không tắt được màn hình thật, chuyển sang chế độ màn hình phụ")
 			only = false
 		} else {
@@ -933,7 +980,7 @@ func (s *Session) addVirtualDisplay(only bool) {
 			if !vd.Alive() { // màn hình ảo biến mất sau khi tắt màn hình thật → bật lại ngay
 				s.app.logf("Màn hình ảo: biến mất sau khi tắt màn hình thật – bật lại màn hình thật")
 				vd.Remove()
-				s.app.restoreDisplaysNow()
+				s.app.releaseOnly(s, true)
 				s.onlyMode = false
 				s.displayMsg = "Màn hình ảo biến mất khi tắt màn hình thật; đã bật lại màn hình thật"
 				return
@@ -952,7 +999,7 @@ func (s *Session) addVirtualDisplay(only bool) {
 		s.app.logf("Màn hình ảo: không còn thấy %s trong danh sách màn hình", vd.Device)
 		vd.Remove()
 		if s.onlyMode {
-			s.app.restoreDisplaysNow()
+			s.app.releaseOnly(s, true)
 			s.onlyMode = false
 		}
 		s.displayMsg = "Màn hình ảo vừa tạo đã biến mất"
@@ -1011,4 +1058,31 @@ func (s *Session) syncMonitors() bool {
 		s.sendMonitors()
 	}
 	return restart
+}
+
+// iceSummary tóm tắt các địa chỉ mạng hai bên đưa ra (để tìm nguyên nhân khi không kết nối được).
+// Địa chỉ ".local" là địa chỉ trình duyệt đã ẩn: máy host không đọc được, nhưng vẫn kết nối được khi
+// địa chỉ của máy host liên lạc được từ thiết bị.
+func iceSummary(offerSDP, answerSDP string) string {
+	list := func(sdp string) (ips []string, hidden int) {
+		for _, ln := range strings.Split(sdp, "\n") {
+			ln = strings.TrimSpace(ln)
+			if !strings.HasPrefix(ln, "a=candidate:") {
+				continue
+			}
+			f := strings.Fields(ln)
+			if len(f) < 8 || strings.ToLower(f[2]) != "udp" {
+				continue
+			}
+			if strings.HasSuffix(f[4], ".local") {
+				hidden++
+			} else {
+				ips = append(ips, f[4]+":"+f[5])
+			}
+		}
+		return
+	}
+	remote, hidden := list(offerSDP)
+	local, _ := list(answerSDP)
+	return fmt.Sprintf("thiết bị đưa ra %d địa chỉ (%d bị ẩn .local) %v; máy host đưa ra %v", len(remote)+hidden, hidden, remote, local)
 }

@@ -261,8 +261,21 @@ func (s *Session) camera() *platform.VirtualCamera {
 	if s.cam != nil || s.min.camErr != "" {
 		return s.cam
 	}
+	s.app.mu.Lock()
+	if o := s.app.camOwner; o != nil && o != s && o.ctx.Err() == nil {
+		s.app.mu.Unlock()
+		s.min.camErr = "Camera ảo đang được thiết bị khác dùng. Tắt camera ở thiết bị kia trước."
+		return nil
+	}
+	s.app.camOwner = s
+	s.app.mu.Unlock()
 	cam, err := platform.NewVirtualCamera(camW, camH, 30)
 	if err != nil {
+		s.app.mu.Lock()
+		if s.app.camOwner == s {
+			s.app.camOwner = nil
+		}
+		s.app.mu.Unlock()
 		s.min.camErr = err.Error()
 		s.app.logf("Camera ảo: %v", err)
 		return nil

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -21,7 +22,19 @@ var errUnsupported = errors.New("chỉ hỗ trợ Windows")
 func EnableDPIAwareness()        {}
 func SingleInstance(string) bool { return true }
 func ListMonitors() ([]Monitor, error) {
-	return []Monitor{{Name: "Màn hình 1", W: 1920, H: 1080, Primary: true, Vendor: "other"}}, nil
+	ms := []Monitor{{Name: "Màn hình 1", Device: `\\.\DISPLAY1`, W: 1920, H: 1080, Primary: true, Vendor: "other"}}
+	fakeVD.Lock()
+	defer fakeVD.Unlock()
+	if fakeVD.physOff {
+		ms = nil
+	}
+	for _, d := range fakeVD.live {
+		ms = append(ms, Monitor{Index: len(ms), Name: d.Device, Device: d.Device, W: d.w, H: d.h, Vendor: "other"})
+	}
+	if len(ms) > 0 && fakeVD.physOff {
+		ms[0].Primary = true
+	}
+	return ms, nil
 }
 func VirtualScreen() (int, int, int, int) { return 0, 0, 1920, 1080 }
 
@@ -196,19 +209,87 @@ func PlayToDevice(ctx context.Context, names []string, ready func(AudioFormat, s
 }
 func SetSpeakerMute(bool) (bool, error) { return false, errUnsupported }
 
-type VirtualDisplay struct{ Device string }
-
-func VirtualDisplayAvailable() bool { return false }
-func AddVirtualDisplay(w, h, hz int, logf func(string, ...any)) (*VirtualDisplay, error) {
-	return nil, errUnsupported
+// Màn hình ảo giả lập (chỉ khi chạy thử với TAILDESK_TEST_DIR): đủ để kiểm tra luồng nhiều phiên / nhiều màn hình ảo.
+var fakeVD struct {
+	sync.Mutex
+	live    map[string]*VirtualDisplay
+	next    int
+	physOff bool
+	keep    []string
 }
-func (*VirtualDisplay) Alive() bool { return false }
-func (*VirtualDisplay) Remove()     {}
+
+type VirtualDisplay struct {
+	Device string
+	w, h   int
+}
+
+func fakeLog(line string) {
+	if testDir() == "" {
+		return
+	}
+	f, err := os.OpenFile(filepath.Join(testDir(), "displays.txt"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600)
+	if err == nil {
+		fmt.Fprintln(f, line)
+		f.Close()
+	}
+}
+
+func VirtualDisplayAvailable() bool { return testDir() != "" }
+func AddVirtualDisplay(w, h, hz int, logf func(string, ...any)) (*VirtualDisplay, error) {
+	if testDir() == "" {
+		return nil, errUnsupported
+	}
+	fakeVD.Lock()
+	defer fakeVD.Unlock()
+	if fakeVD.live == nil {
+		fakeVD.live = map[string]*VirtualDisplay{}
+	}
+	fakeVD.next++
+	d := &VirtualDisplay{Device: fmt.Sprintf(`\\.\DISPLAY%d`, 10+fakeVD.next), w: w, h: h}
+	fakeVD.live[d.Device] = d
+	fakeLog(fmt.Sprintf("add %s %dx%d", d.Device, w, h))
+	return d, nil
+}
+func (d *VirtualDisplay) Alive() bool {
+	fakeVD.Lock()
+	defer fakeVD.Unlock()
+	return d != nil && fakeVD.live[d.Device] != nil
+}
+func (d *VirtualDisplay) Remove() {
+	if d == nil {
+		return
+	}
+	fakeVD.Lock()
+	defer fakeVD.Unlock()
+	if fakeVD.live[d.Device] != nil {
+		delete(fakeVD.live, d.Device)
+		fakeLog("remove " + d.Device)
+	}
+}
 
 type SavedDisplay struct{ Device string }
 
-func DisableOtherDisplays(string) []SavedDisplay { return nil }
-func RestoreDisplays([]SavedDisplay)             {}
+func DisableOtherDisplays(keep ...string) []SavedDisplay {
+	if testDir() == "" {
+		return nil
+	}
+	fakeVD.Lock()
+	defer fakeVD.Unlock()
+	for _, k := range keep {
+		if fakeVD.live[k] == nil {
+			return nil
+		}
+	}
+	fakeVD.physOff = true
+	fakeLog("disable-others keep=" + strings.Join(keep, ","))
+	return []SavedDisplay{{Device: `\\.\DISPLAY1`}}
+}
+func RestoreDisplays([]SavedDisplay) {
+	fakeVD.Lock()
+	fakeVD.physOff = false
+	fakeVD.Unlock()
+	fakeLog("restore")
+}
 
 // Ô đang nhận bàn phím: bản chạy thử đọc từ file focus.txt ("x y w h") trong TAILDESK_TEST_DIR.
 func FocusSupported() bool { return testDir() != "" }

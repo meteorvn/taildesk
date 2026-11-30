@@ -109,7 +109,7 @@ export class Session extends EventTarget {
       body: { offer: pc.localDescription, settings: {
         codecs: list, fps: s.fps, kbps: s.kbps, monitor: s.monitor ?? -1, mode: s.mode,
         maxW: s.maxW || 0, maxH: s.maxH || 0, audio: !!s.audio, audioOut: s.audioOut, colorAccurate: !!s.colorAccurate, drawCursor: !!s.drawCursor, smooth: !!s.smooth, zeroDelay: !s.buffer,
-        display: s.display || 'clone', clientW: s.clientW || 0, clientH: s.clientH || 0 } },
+        display: s.display || 'clone', clientW: s.clientW || 0, clientH: s.clientH || 0, tab: s.tab || '' } },
     });
     this.codec = res.codec;
     const ans = { type: res.answer.type, sdp: stereo(res.answer.sdp) };

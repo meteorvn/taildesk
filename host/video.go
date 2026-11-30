@@ -37,6 +37,7 @@ type StreamSettings struct {
 	ClientH       int      `json:"clientH"`
 	ZeroDelay     bool     `json:"zeroDelay"` // yêu cầu trình duyệt hiển thị ngay (playout-delay = 0)
 	AudioOut      string   `json:"audioOut"`  // client | host | both: âm thanh phát ở đâu
+	Tab           string   `json:"tab"`       // mã của tab/cửa sổ client: kết nối lại từ đúng tab đó thì thay phiên cũ, tab khác thì chạy song song
 }
 
 func (s *StreamSettings) normalize(cfg Config) {

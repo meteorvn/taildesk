@@ -1,6 +1,7 @@
 package main
 
 import (
+	"sort"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -186,6 +187,9 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 			resp["monitors"] = ms
 		}
 		resp["busy"] = len(a.Sessions()) > 0
+		resp["sessions"] = len(a.Sessions())
+		resp["multi"] = true // cho phép nhiều thiết bị/cửa sổ cùng lúc
+		resp["udpOk"] = a.udpErr == ""
 		resp["pen"] = platform.PenSupported()
 		resp["virtualDisplay"] = platform.VirtualDisplayAvailable()
 		resp["defaults"] = map[string]any{"fps": cfg.DefaultFPS, "kbps": cfg.DefaultKbps, "mode": cfg.DefaultMode, "audio": cfg.Audio}
@@ -224,6 +228,9 @@ func (a *App) handlePair(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, 200, map[string]string{"token": token, "deviceId": dev.ID, "host": a.cfg.Get().Name, "hostId": a.cfg.Get().HostID})
 }
 
+// maxSessions: số phiên điều khiển tối đa cùng lúc (mỗi cửa sổ/màn hình một phiên).
+const maxSessions = 4
+
 func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
 	caller, ok := a.authorize(r)
 	if !ok {
@@ -245,10 +252,19 @@ func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
 	if len(a.Encoders()) == 0 {
 		a.ProbeEncoders(false)
 	}
-	// Ngắt phiên cũ TRƯỚC khi tạo phiên mới: màn hình ảo/tay cầm ảo của phiên cũ được gỡ xong
-	// rồi phiên mới mới tạo cái của mình (tránh hai phiên giẫm lên nhau).
+	// Nhiều phiên chạy song song (mỗi tab/cửa sổ client một phiên). Chỉ ngắt phiên cũ của CHÍNH tab này
+	// (kết nối lại) trước khi tạo phiên mới, để màn hình ảo/tay cầm ảo của nó được gỡ xong rồi mới tạo lại.
+	// Bản client cũ không gửi mã tab: chúng vẫn thay nhau như trước.
 	for _, old := range a.Sessions() {
-		old.Close("Một thiết bị khác vừa kết nối")
+		if old.settings.Tab == req.Settings.Tab {
+			old.Close("Kết nối lại từ cùng cửa sổ")
+		}
+	}
+	if ss := a.Sessions(); len(ss) >= maxSessions {
+		sort.Slice(ss, func(i, j int) bool { return ss[i].Started.Before(ss[j].Started) })
+		for _, old := range ss[:len(ss)-maxSessions+1] {
+			old.Close("Máy đang có quá nhiều phiên cùng lúc – ngắt phiên cũ nhất")
+		}
 	}
 	sess, answer, err := a.StartSession(*caller, req.Offer, req.Settings)
 	if err != nil {

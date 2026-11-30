@@ -9,6 +9,7 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"sort"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
@@ -21,7 +22,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.2.9"
+var Version = "1.3.0"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -44,6 +45,16 @@ type App struct {
 	dispMu    sync.Mutex
 	dispSaved []platform.SavedDisplay
 	dispTimer *time.Timer
+	vdMu      sync.Mutex          // tạo màn hình ảo (và tắt màn hình thật) lần lượt từng phiên một
+	onlyDev   map[*Session]string // phiên đang ở chế độ "chỉ dùng màn hình ảo" → màn hình ảo của phiên đó
+
+	// Tắt tiếng loa máy host khi có phiên chỉ muốn nghe trên thiết bị: nhiều phiên dùng chung một trạng thái.
+	muteMu    sync.Mutex
+	muteUsers map[*Session]bool
+	mutePrev  bool
+
+	camOwner *Session // phiên đang giữ camera ảo (chỉ một camera ảo trên máy)
+	udpErr   string   // lý do không mở được cổng UDP cố định (rỗng = bình thường)
 
 	// Micro mặc định của Windows đang được mượn cho micro của thiết bị (media_in.go).
 	micMu    sync.Mutex
@@ -103,23 +114,54 @@ func (a *App) ProbeEncoders(force bool) {
 	a.logf("Codec dùng được: %v", codecsAvailable(encs))
 }
 
-// disableOtherDisplays tắt mọi màn hình trừ keep, nhớ cấu hình cũ để bật lại.
-func (a *App) disableOtherDisplays(keep string) bool {
+// disableOtherDisplays: phiên s chỉ dùng màn hình ảo device → tắt mọi màn hình trừ màn hình ảo của MỌI phiên
+// đang ở chế độ này (hai cửa sổ client = hai màn hình ảo đều phải được giữ). Nhớ cấu hình cũ để bật lại.
+func (a *App) disableOtherDisplays(s *Session, device string) bool {
 	a.dispMu.Lock()
 	defer a.dispMu.Unlock()
 	if a.dispTimer != nil { // phiên trước vừa ngắt, chưa kịp bật lại → giữ cấu hình gốc đã lưu
 		a.dispTimer.Stop()
 		a.dispTimer = nil
 	}
-	saved := platform.DisableOtherDisplays(keep)
+	if a.onlyDev == nil {
+		a.onlyDev = map[*Session]string{}
+	}
+	keep := []string{}
+	for o, d := range a.onlyDev {
+		if o != s {
+			keep = append(keep, d)
+		}
+	}
+	sort.Strings(keep)
+	keep = append(keep, device)
+	saved := platform.DisableOtherDisplays(keep...)
 	if len(saved) == 0 && len(a.dispSaved) == 0 {
 		return false
 	}
+	a.onlyDev[s] = device
 	if len(a.dispSaved) == 0 {
 		a.dispSaved = saved
 	}
-	a.logf("Đã tắt %d màn hình thật, chỉ còn màn hình ảo", len(saved))
+	a.logf("Đã tắt %d màn hình thật, chỉ còn %d màn hình ảo", len(saved), len(keep))
 	return true
+}
+
+// releaseOnly: phiên s không còn dùng chế độ "chỉ màn hình ảo". Phiên cuối cùng rời đi thì bật lại màn hình thật.
+// now=true: bật lại ngay (màn hình ảo hỏng), ngược lại chờ 2 giây.
+func (a *App) releaseOnly(s *Session, now bool) {
+	a.dispMu.Lock()
+	_, ok := a.onlyDev[s]
+	delete(a.onlyDev, s)
+	last := len(a.onlyDev) == 0
+	a.dispMu.Unlock()
+	if !ok || !last {
+		return
+	}
+	if now {
+		a.restoreDisplaysNow()
+	} else {
+		a.restoreDisplaysLater()
+	}
 }
 
 func (a *App) restoreDisplaysNow() {
@@ -165,15 +207,8 @@ func (a *App) markAttempts(failed []string, good string) {
 
 func (a *App) addSession(s *Session) {
 	a.mu.Lock()
-	old := make([]*Session, 0)
-	for _, o := range a.sessions {
-		old = append(old, o)
-	}
 	a.sessions[s.ID] = s
 	a.mu.Unlock()
-	for _, o := range old {
-		o.Close("Một thiết bị khác vừa kết nối")
-	}
 	a.updateTooltip()
 }
 
@@ -288,12 +323,22 @@ func main() {
 	go a.restoreMicAfterCrash()
 
 	c := cfg.Get()
-	if udp, err := net.ListenUDP("udp", &net.UDPAddr{Port: c.UDPPort}); err == nil {
+	// Sau khi cập nhật/khởi động lại, bản cũ có thể còn giữ cổng vài giây: thử lại trước khi bỏ cuộc.
+	var udp *net.UDPConn
+	var uerr error
+	for try := 0; try < 10; try++ {
+		if udp, uerr = net.ListenUDP("udp", &net.UDPAddr{Port: c.UDPPort}); uerr == nil {
+			break
+		}
+		time.Sleep(500 * time.Millisecond)
+	}
+	if uerr == nil {
 		udp.SetReadBuffer(8 << 20)
 		udp.SetWriteBuffer(8 << 20)
 		a.udpMux = webrtc.NewICEUDPMux(nil, udp)
 	} else {
-		a.logf("Không mở được cổng UDP %d (%v) – dùng cổng ngẫu nhiên", c.UDPPort, err)
+		a.udpErr = uerr.Error()
+		a.logf("KHÔNG mở được cổng UDP %d (%v). Thiết bị sẽ không kết nối được qua tường lửa – hãy tắt chương trình đang giữ cổng này hoặc khởi động lại máy", c.UDPPort, uerr)
 	}
 
 	// HTTP và HTTPS chạy chung một cổng (xem tls.go). HTTPS cần cho camera/micro trên bản web.

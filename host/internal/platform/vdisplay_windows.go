@@ -116,6 +116,8 @@ func VirtualDisplayAvailable() bool { return len(vddPaths()) > 0 }
 
 // ---------- Bộ quản lý: một tay nắm + một luồng riêng lo mọi lệnh và ping ----------
 
+var vddAddMu sync.Mutex
+
 var vdd struct {
 	mu    sync.Mutex
 	reqs  chan func(h syscall.Handle) // nil khi luồng chưa chạy
@@ -194,6 +196,9 @@ func deviceActive(device string) bool {
 // AddVirtualDisplay cắm thêm một màn hình ảo kích thước w×h, tần số hz, chờ Windows nhận
 // và kiểm tra màn hình còn tồn tại sau hơn 1,5 giây. logf ghi lại từng bước để tiện tìm lỗi.
 func AddVirtualDisplay(w, h, hz int, logf func(string, ...any)) (*VirtualDisplay, error) {
+	// Hai phiên cùng tạo màn hình ảo một lúc sẽ giẫm lên nhau (cùng khoá đăng ký, cùng so danh sách màn hình): xếp hàng.
+	vddAddMu.Lock()
+	defer vddAddMu.Unlock()
 	// Driver đôi khi không nhận lệnh cắm ở lần đầu (vừa rút màn hình của phiên trước, vừa thức dậy…).
 	// Mỗi lần thử lại đều mở lại kết nối tới driver từ đầu.
 	var v *VirtualDisplay
@@ -388,32 +393,48 @@ func applyMode(device string, dm *[220]byte, flags uintptr) {
 	procChangeDisplaySettingsExW.Call(uintptr(unsafe.Pointer(name)), uintptr(unsafe.Pointer(&dm[0])), 0, flags, 0)
 }
 
-// DisableOtherDisplays đặt màn hình keep làm màn hình chính và tắt mọi màn hình khác.
-// Trả về cấu hình cũ để bật lại bằng RestoreDisplays. Không làm gì nếu keep không còn trên desktop.
-func DisableOtherDisplays(keep string) []SavedDisplay {
+// DisableOtherDisplays giữ lại các màn hình trong keep (màn hình đầu tiên làm màn hình chính, đặt ở gốc toạ độ;
+// các màn hình giữ lại còn lại xếp nối tiếp bên phải) và tắt mọi màn hình khác. Trả về cấu hình cũ của các màn hình
+// vừa tắt để bật lại bằng RestoreDisplays. Không làm gì nếu màn hình giữ lại không còn trên desktop.
+func DisableOtherDisplays(keep ...string) []SavedDisplay {
 	ms, err := ListMonitors()
-	if err != nil {
+	if err != nil || len(keep) == 0 {
 		return nil
 	}
-	found := false
+	isKeep := map[string]bool{}
+	for _, k := range keep {
+		isKeep[k] = true
+	}
+	found := 0
 	var saved []SavedDisplay
 	for _, m := range ms {
-		if m.Device == keep {
-			found = true
+		if isKeep[m.Device] {
+			found++
 			continue
 		}
 		if dm, ok := currentMode(m.Device); ok {
 			saved = append(saved, SavedDisplay{Device: m.Device, mode: dm})
 		}
 	}
-	keepMode, ok := currentMode(keep)
-	if !found || !ok || len(saved) == 0 {
+	if found != len(isKeep) || len(saved) == 0 {
 		return nil // tuyệt đối không tắt màn hình thật khi màn hình ảo không sẵn sàng
 	}
-	*(*uint32)(unsafe.Pointer(&keepMode[72])) |= dmPosition
-	*(*int32)(unsafe.Pointer(&keepMode[76])) = 0
-	*(*int32)(unsafe.Pointer(&keepMode[80])) = 0
-	applyMode(keep, &keepMode, cdsSetPrimary|cdsUpdateRegistry|cdsNoReset)
+	x := int32(0)
+	for i, k := range keep {
+		km, ok := currentMode(k)
+		if !ok {
+			return nil
+		}
+		*(*uint32)(unsafe.Pointer(&km[72])) |= dmPosition
+		*(*int32)(unsafe.Pointer(&km[76])) = x
+		*(*int32)(unsafe.Pointer(&km[80])) = 0
+		flags := uintptr(cdsUpdateRegistry | cdsNoReset)
+		if i == 0 {
+			flags |= cdsSetPrimary
+		}
+		applyMode(k, &km, flags)
+		x += int32(*(*uint32)(unsafe.Pointer(&km[172]))) // dmPelsWidth
+	}
 	for _, s := range saved {
 		var off [220]byte // rộng = cao = 0 nghĩa là tách màn hình khỏi desktop
 		*(*uint16)(unsafe.Pointer(&off[68])) = 220
