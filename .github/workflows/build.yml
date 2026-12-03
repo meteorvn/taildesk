@@ -21,7 +21,7 @@ jobs:
       - id: v
         run: |
           if [[ "$GITHUB_REF" == refs/tags/v* ]]; then echo "v=${GITHUB_REF#refs/tags/v}" >> $GITHUB_OUTPUT
-          else echo "v=1.4.0" >> $GITHUB_OUTPUT; fi
+          else echo "v=1.4.1" >> $GITHUB_OUTPUT; fi
 
   windows:
     needs: version
@@ -36,7 +36,8 @@ jobs:
       - name: Lấy thư viện WebRTC (pion)
         working-directory: host
         run: |
-          go get github.com/pion/webrtc/v4@latest github.com/pion/ice/v4@latest github.com/pion/interceptor@latest github.com/pion/rtcp@latest github.com/pion/rtp@latest
+          # Ghim đúng các bản đã kiểm thử (không dùng @latest: bản mới có thể đổi giao diện lập trình)
+          go get github.com/pion/webrtc/v4@v4.2.29 github.com/pion/ice/v4@v4.4.9 github.com/pion/transport/v5@v5.1.5 github.com/pion/interceptor@v0.1.51 github.com/pion/rtcp@v1.2.20 github.com/pion/rtp@v1.10.6
           go mod tidy
 
       - name: Kiểm tra & build taildesk.exe

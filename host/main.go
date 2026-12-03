@@ -9,8 +9,10 @@ import (
 	"net"
 	"net/http"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"runtime/debug"
 	"sort"
 	"strings"
@@ -18,12 +20,13 @@ import (
 	"time"
 
 	"github.com/pion/ice/v4"
-	"github.com/pion/webrtc/v4"
+	"github.com/pion/transport/v5"
+	"github.com/pion/transport/v5/stdnet"
 
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.4.0"
+var Version = "1.4.1"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -285,6 +288,19 @@ func (a *App) openWindow(kind string) {
 	openWindowDirect(kind, a.cfg.Get().Port)
 }
 
+// liveNet đọc lại danh sách card mạng mỗi lần được hỏi.
+type liveNet struct {
+	*stdnet.Net
+	mu sync.Mutex
+}
+
+func (n *liveNet) Interfaces() ([]*transport.Interface, error) {
+	n.mu.Lock()
+	defer n.mu.Unlock()
+	n.Net.UpdateInterfaces()
+	return n.Net.Interfaces()
+}
+
 // quit dọn dẹp rồi thoát. code 0 = người dùng chủ động thoát (dịch vụ sẽ không tự chạy lại ngay).
 func (a *App) quit(code int) {
 	for _, s := range a.Sessions() {
@@ -333,11 +349,18 @@ func main() {
 	if len(os.Args) > 1 && serviceCommand(os.Args[1]) {
 		return
 	}
+	// Dịch vụ chạy TailDesk ở phiên chỉ có màn hình đăng nhập: thư mục cấu hình của người dùng được truyền qua tham số.
+	for i, a := range os.Args[:len(os.Args)-1] {
+		if a == "-appdata" || a == "--appdata" {
+			os.Setenv("APPDATA", os.Args[i+1])
+		}
+	}
 	webFlag := flag.String("web", "", "thư mục giao diện web (mặc định: ./web cạnh file chạy)")
 	noTray := flag.Bool("notray", false, "không hiện biểu tượng khay hệ thống")
 	openUI := flag.Bool("open", false, "mở bảng điều khiển khi khởi động")
 	openClient := flag.Bool("client", false, "mở cửa sổ kết nối tới máy khác")
 	sysFlag := flag.Bool("system", false, "do dịch vụ TailDesk khởi động (quyền hệ thống)")
+	flag.String("appdata", "", "thư mục cấu hình (dịch vụ truyền khi chạy ở màn hình đăng nhập)")
 	autoFlag := flag.Bool("autostart", false, "tự chạy lúc đăng nhập: nếu TailDesk đã chạy sẵn thì thoát, không mở cửa sổ")
 	flag.Parse()
 	sysMode := *sysFlag && platform.IsSystem()
@@ -349,6 +372,28 @@ func main() {
 
 	cfg := LoadConfig()
 	const instName = "Global\\TailDeskHost"
+	// Lỗi nghiêm trọng làm chương trình dừng được ghi ra file để xem lại (ứng dụng không có cửa sổ dòng lệnh).
+	if f, err := os.OpenFile(filepath.Join(configDir(), "crash.log"), os.O_CREATE|os.O_WRONLY|os.O_APPEND, 0o600); err == nil {
+		debug.SetCrashOutput(f, debug.CrashOptions{})
+	}
+	// Người dùng mở TailDesk bằng tay (menu Start) nên tiến trình này chỉ có quyền thường. Nếu máy có dịch vụ TailDesk
+	// hoặc tác vụ tự chạy quyền quản trị thì nhờ chúng chạy bản đủ quyền, tiến trình này chỉ mở cửa sổ.
+	if !sysMode && !*autoFlag && !platform.Elevated() && !platform.OtherInstance(instName) {
+		asked := false
+		if serviceState() == "running" {
+			asked = askServiceStart()
+		} else if runtime.GOOS == "windows" {
+			cmd := exec.Command("schtasks", "/Run", "/TN", "TailDesk Host")
+			platform.ConfigureCmd(cmd)
+			asked = cmd.Run() == nil
+		}
+		for i := 0; asked && i < 32 && !platform.OtherInstance(instName); i++ {
+			time.Sleep(250 * time.Millisecond)
+		}
+	}
+	if sysMode && flag.Lookup("appdata").Value.String() == "" {
+		rememberAppdata()
+	}
 	if !platform.SingleInstance(instName) {
 		if !sysMode {
 			if *autoFlag { // dịch vụ đã chạy TailDesk trước rồi
@@ -364,8 +409,14 @@ func main() {
 		}
 		// Bản quyền hệ thống (dịch vụ) thay cho bản quyền thường đang chạy: nhờ bản kia thoát rồi nhận chỗ.
 		askQuit(cfg.Get().Port)
-		for i := 0; i < 40 && platform.OtherInstance(instName); i++ {
+		for i := 0; i < 16 && platform.OtherInstance(instName); i++ {
 			time.Sleep(250 * time.Millisecond)
+		}
+		if platform.OtherInstance(instName) { // bản kia không chịu thoát (bản cũ, đang treo…) → tắt hẳn
+			platform.KillOtherInstances()
+			for i := 0; i < 20 && platform.OtherInstance(instName); i++ {
+				time.Sleep(250 * time.Millisecond)
+			}
 		}
 		if !platform.SingleInstance(instName) {
 			os.Exit(3)
@@ -408,7 +459,14 @@ func main() {
 	if uerr == nil {
 		udp.SetReadBuffer(8 << 20)
 		udp.SetWriteBuffer(8 << 20)
-		a.udpMux = webrtc.NewICEUDPMux(nil, udp)
+		// Danh sách địa chỉ mạng phải được đọc lại ở mỗi lần kết nối: mặc định thư viện chỉ đọc một lần lúc khởi động,
+		// nên nếu TailDesk chạy trước khi mạng/Tailscale sẵn sàng (dịch vụ chạy rất sớm lúc bật máy) hoặc máy đổi địa chỉ
+		// sau đó, mọi kết nối đều báo "máy host chưa có địa chỉ mạng hợp lệ".
+		params := ice.UDPMuxParams{UDPConn: udp}
+		if n, err := stdnet.NewNet(); err == nil {
+			params.Net = &liveNet{Net: n}
+		}
+		a.udpMux = ice.NewUDPMuxDefault(params)
 	} else {
 		a.udpErr = uerr.Error()
 		a.logf("KHÔNG mở được cổng UDP %d (%v). Thiết bị sẽ không kết nối được qua tường lửa – hãy tắt chương trình đang giữ cổng này hoặc khởi động lại máy", c.UDPPort, uerr)

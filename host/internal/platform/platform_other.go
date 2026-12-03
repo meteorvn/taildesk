@@ -25,6 +25,7 @@ func BoostChild(int) string      { return "" }
 func SingleInstance(string) bool { return true }
 func OtherInstance(string) bool  { return false }
 func ReleaseInstance()           {}
+func KillOtherInstances() int    { return 0 }
 func IsSystem() bool             { return false }
 func GPUInfo() (string, int) {
 	if mb, _ := strconv.Atoi(os.Getenv("TAILDESK_TEST_GPU_MB")); mb > 0 {

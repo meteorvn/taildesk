@@ -165,43 +165,90 @@ func activeUserToken() (windows.Token, uint32, error) {
 	return tok, sess, nil
 }
 
-// ActiveSession trả về số phiên màn hình đang dùng và có người dùng đã đăng nhập hay chưa.
-func ActiveSession() (uint32, bool) {
-	tok, sess, err := activeUserToken()
-	if err != nil {
+// ConsoleSession: số phiên đang gắn với màn hình thật của máy (0xFFFFFFFF = đang chuyển phiên) và phiên đó đã có
+// người dùng đăng nhập chưa. Khi người dùng khoá máy rồi phiên của họ bị tách ra (đổi người dùng, kết nối Remote Desktop…),
+// Windows tạo một phiên mới chỉ có màn hình đăng nhập – phiên đó chưa có người dùng.
+func ConsoleSession() (uint32, bool) {
+	sess := windows.WTSGetActiveConsoleSessionId()
+	if sess == 0xFFFFFFFF {
+		return sess, false
+	}
+	var tok windows.Token
+	if windows.WTSQueryUserToken(sess, &tok) != nil {
 		return sess, false
 	}
 	tok.Close()
 	return sess, true
 }
 
-// StartSystemInUserSession (dịch vụ gọi): chạy exe bằng quyền hệ thống NHƯNG trong phiên màn hình của người dùng
-// đang đăng nhập, với biến môi trường của người dùng đó (để dùng đúng thư mục cấu hình %APPDATA% của họ).
-func StartSystemInUserSession(exe string, args []string) (windows.Handle, uint32, error) {
-	userTok, sess, err := activeUserToken()
-	if err != nil {
-		return 0, 0, err
+// StartSystemInSession (dịch vụ gọi): chạy exe bằng quyền hệ thống trong phiên đang gắn với màn hình.
+//   - Phiên đã có người dùng: dùng biến môi trường của người đó (để dùng đúng thư mục cấu hình %APPDATA% của họ).
+//   - Phiên chỉ có màn hình đăng nhập: dùng môi trường hệ thống và truyền thư mục cấu hình đã ghi nhớ (appdata) qua tham số,
+//     để TailDesk vẫn nhận ra các thiết bị đã ghép nối. Chưa từng ghi nhớ (chưa đăng nhập lần nào) thì không chạy.
+func StartSystemInSession(exe string, args []string, appdata string) (windows.Handle, uint32, error) {
+	sess := windows.WTSGetActiveConsoleSessionId()
+	if sess == 0xFFFFFFFF {
+		return 0, sess, errors.New("Windows đang chuyển phiên màn hình")
 	}
-	defer userTok.Close()
+	var userTok windows.Token
+	hasUser := windows.WTSQueryUserToken(sess, &userTok) == nil
+	if hasUser {
+		defer userTok.Close()
+	} else if appdata == "" {
+		return 0, sess, fmt.Errorf("phiên %d chưa có người dùng đăng nhập và chưa biết thư mục cấu hình (cần đăng nhập một lần)", sess)
+	}
 	var self windows.Token
 	if err := windows.OpenProcessToken(windows.CurrentProcess(), windows.TOKEN_DUPLICATE|windows.TOKEN_QUERY|windows.TOKEN_ASSIGN_PRIMARY|windows.TOKEN_ADJUST_SESSIONID|windows.TOKEN_ADJUST_DEFAULT, &self); err != nil {
-		return 0, 0, fmt.Errorf("OpenProcessToken: %w", err)
+		return 0, sess, fmt.Errorf("OpenProcessToken: %w", err)
 	}
 	defer self.Close()
 	var dup windows.Token
 	if err := windows.DuplicateTokenEx(self, windows.MAXIMUM_ALLOWED, nil, windows.SecurityImpersonation, windows.TokenPrimary, &dup); err != nil {
-		return 0, 0, fmt.Errorf("DuplicateTokenEx: %w", err)
+		return 0, sess, fmt.Errorf("DuplicateTokenEx: %w", err)
 	}
 	defer dup.Close()
 	if err := windows.SetTokenInformation(dup, windows.TokenSessionId, (*byte)(unsafe.Pointer(&sess)), 4); err != nil {
-		return 0, 0, fmt.Errorf("SetTokenInformation(phiên %d): %w", sess, err)
+		return 0, sess, fmt.Errorf("SetTokenInformation(phiên %d): %w", sess, err)
 	}
-	pi, err := createAs(dup, userTok, exe, args)
+	envTok := userTok
+	if !hasUser {
+		envTok = dup
+		args = append(append([]string{}, args...), "-notray", "-appdata", appdata)
+	}
+	pi, err := createAs(dup, envTok, exe, args)
 	if err != nil {
-		return 0, 0, err
+		return 0, sess, err
 	}
 	windows.CloseHandle(pi.Thread)
 	return pi.Process, sess, nil
+}
+
+// KillOtherInstances tắt hẳn các tiến trình khác cùng tên file chạy (trừ tiến trình này và tiến trình mẹ – dịch vụ).
+// Dùng khi bản đang chạy không chịu nhường chỗ.
+func KillOtherInstances() int {
+	self, _ := os.Executable()
+	name := strings.ToLower(self[strings.LastIndexAny(self, `\/`)+1:])
+	snap, err := windows.CreateToolhelp32Snapshot(windows.TH32CS_SNAPPROCESS, 0)
+	if err != nil {
+		return 0
+	}
+	defer windows.CloseHandle(snap)
+	var pe windows.ProcessEntry32
+	pe.Size = uint32(unsafe.Sizeof(pe))
+	n := 0
+	me, parent := uint32(os.Getpid()), uint32(os.Getppid())
+	for err = windows.Process32First(snap, &pe); err == nil; err = windows.Process32Next(snap, &pe) {
+		if pe.ProcessID == me || pe.ProcessID == parent || strings.ToLower(windows.UTF16ToString(pe.ExeFile[:])) != name {
+			continue
+		}
+		if h, e := windows.OpenProcess(windows.PROCESS_TERMINATE, false, pe.ProcessID); e == nil {
+			if windows.TerminateProcess(h, 1) == nil {
+				n++
+			}
+			windows.CloseHandle(h)
+		}
+	}
+	return n
 }
 
 func createAs(tok, envTok windows.Token, exe string, args []string) (*windows.ProcessInformation, error) {

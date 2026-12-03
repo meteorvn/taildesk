@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.4.0';
+const VERSION = '1.4.1';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -19,7 +19,7 @@ const DEFAULTS = {
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => { api.LS.set('td.settings', settings); applyLite(); };
-// Bản 1.4.0: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
+// Bản 1.4.1: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
 if (!api.LS.get('td.mig140', 0)) { api.LS.set('td.mig140', 1); if (settings.autoKeyboard !== 'off') { settings.autoKeyboard = 'off'; api.LS.set('td.settings', settings); } }
 const IS_DUAL = !!new URLSearchParams(location.search).get('dual'); // cửa sổ phụ (màn hình thêm) do cửa sổ chính mở
 // Chế độ nhẹ: tắt hiệu ứng làm mờ/đổ bóng/chuyển động (tốn GPU khi chồng lên video) trên máy yếu như Chromebook ARM.

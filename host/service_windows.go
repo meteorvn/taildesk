@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/windows"
@@ -32,6 +33,35 @@ func serviceLog(format string, args ...any) {
 		fmt.Fprintf(f, "%s %s\r\n", time.Now().Format("2006-01-02 15:04:05"), fmt.Sprintf(format, args...))
 		f.Close()
 	}
+}
+
+func serviceDir() string { return filepath.Join(os.Getenv("ProgramData"), "TailDesk") }
+func startFlag() string  { return filepath.Join(serviceDir(), "start.flag") }
+
+// Thư mục cấu hình (%APPDATA%) của người dùng TailDesk, ghi nhớ để dịch vụ chạy được TailDesk cả ở phiên chỉ có màn hình
+// đăng nhập (khi đó không có người dùng nào để hỏi thư mục này).
+func readAppdata() string {
+	b, _ := os.ReadFile(filepath.Join(serviceDir(), "appdata.txt"))
+	d := strings.TrimSpace(string(b))
+	if st, err := os.Stat(filepath.Join(d, "TailDesk")); d == "" || err != nil || !st.IsDir() {
+		return ""
+	}
+	return d
+}
+
+func rememberAppdata() {
+	d := os.Getenv("APPDATA")
+	if d == "" || strings.Contains(strings.ToLower(d), `\systemprofile\`) {
+		return
+	}
+	os.MkdirAll(serviceDir(), 0o755)
+	os.WriteFile(filepath.Join(serviceDir(), "appdata.txt"), []byte(d), 0o644)
+}
+
+// askServiceStart (bản quyền thường gọi khi người dùng mở TailDesk bằng tay): nhờ dịch vụ chạy bản quyền hệ thống.
+func askServiceStart() bool {
+	os.MkdirAll(serviceDir(), 0o755)
+	return os.WriteFile(startFlag(), []byte("1"), 0o644) == nil
 }
 
 type tdService struct{ exe string }
@@ -93,13 +123,21 @@ func (s *tdService) Execute(_ []string, req <-chan svc.ChangeRequest, status cha
 					fails = 0
 					serviceLog("TailDesk dừng (mã %d) – chạy lại", code)
 				}
-			} else if sess, _ := platform.ActiveSession(); sess != childSess {
-				serviceLog("Phiên màn hình đổi từ %d sang %d – chạy lại TailDesk ở phiên mới", childSess, sess)
-				kill()
+			} else if sess, user := platform.ConsoleSession(); sess != 0xFFFFFFFF && sess != childSess {
+				// Màn hình của máy đã chuyển sang phiên khác (đổi người dùng, Remote Desktop nối/ngắt, hoặc Windows tách phiên
+				// đang khoá ra và hiện màn hình đăng nhập ở phiên mới). TailDesk phải chạy ở phiên đang gắn với màn hình thì
+				// mới chụp và điều khiển được, nên chuyển theo – nhưng chỉ khi chắc chắn chạy được ở phiên mới.
+				if user || readAppdata() != "" {
+					serviceLog("Màn hình chuyển từ phiên %d sang phiên %d (đã có người dùng: %v) – chạy lại TailDesk ở phiên mới", childSess, sess, user)
+					kill()
+				}
 			}
 		}
+		if os.Remove(startFlag()) == nil { // người dùng vừa mở TailDesk bằng tay → chạy lại bản quyền hệ thống ngay
+			userQuit, retryAt, fails = false, time.Time{}, 0
+		}
 		if child == 0 && !userQuit && time.Now().After(retryAt) {
-			h, sess, err := platform.StartSystemInUserSession(s.exe, []string{"-system"})
+			h, sess, err := platform.StartSystemInSession(s.exe, []string{"-system"}, readAppdata())
 			if err != nil {
 				if err.Error() != lastErr {
 					lastErr = err.Error()
@@ -141,6 +179,7 @@ func serviceCommand(arg string) bool {
 }
 
 func installService(exe string) error {
+	rememberAppdata() // bộ cài chạy dưới tên người dùng đang cài → ghi nhớ thư mục cấu hình của họ
 	m, err := mgr.Connect()
 	if err != nil {
 		return err
