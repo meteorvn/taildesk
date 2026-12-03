@@ -3,7 +3,7 @@ package main
 // HTTPS cho bản web.
 //
 // Trình duyệt chỉ cho trang web dùng camera, micro, clipboard… khi trang chạy HTTPS. Vì vậy host
-// phục vụ CẢ HTTP lẫn HTTPS trên cùng một cổng (41990): byte đầu tiên của kết nối cho biết đó là
+// phục vụ CẢ HTTP lẫn HTTPS trên cùng một cổng (4199): byte đầu tiên của kết nối cho biết đó là
 // TLS (0x16) hay HTTP thường. Không cần mở thêm cổng hay thêm luật tường lửa.
 //
 // Chứng chỉ:

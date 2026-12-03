@@ -9,10 +9,11 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"sort"
 	"os/signal"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -22,7 +23,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.3.1"
+var Version = "1.4.0"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -268,6 +269,13 @@ func openWindowDirect(kind string, port int) {
 // openWindow mở cửa sổ; nếu TailDesk đang chạy quyền Admin thì đi qua lối tắt do bộ cài tạo,
 // để trình duyệt nhúng chạy bằng quyền người dùng thường.
 func (a *App) openWindow(kind string) {
+	if platform.IsSystem() { // không mở trình duyệt bằng quyền hệ thống: nhờ một tiến trình quyền người dùng mở giúp
+		exe, _ := os.Executable()
+		if err := platform.RunAsSessionUser(exe, map[string]string{"admin": "-open", "client": "-client"}[kind]); err != nil {
+			a.logf("Không mở được cửa sổ bằng quyền người dùng: %v", err)
+		}
+		return
+	}
 	if platform.Elevated() {
 		lnk := filepath.Join(a.exeDir, windowLinks[kind])
 		if _, err := os.Stat(lnk); err == nil && platform.ShellOpen(lnk) {
@@ -277,12 +285,62 @@ func (a *App) openWindow(kind string) {
 	openWindowDirect(kind, a.cfg.Get().Port)
 }
 
+// quit dọn dẹp rồi thoát. code 0 = người dùng chủ động thoát (dịch vụ sẽ không tự chạy lại ngay).
+func (a *App) quit(code int) {
+	for _, s := range a.Sessions() {
+		s.Close("Máy host đã tắt TailDesk")
+	}
+	a.restoreDisplaysNow() // không để màn hình thật bị tắt khi TailDesk thoát
+	a.restoreMic(nil)
+	time.Sleep(300 * time.Millisecond)
+	os.Exit(code)
+}
+
+// askQuit nhờ bản TailDesk đang chạy (quyền thường) thoát để bản quyền hệ thống thay thế.
+func askQuit(port int) {
+	c := &http.Client{Timeout: 3 * time.Second}
+	if resp, err := c.Post(fmt.Sprintf("http://127.0.0.1:%d/api/admin/quit", port), "application/json", strings.NewReader("{}")); err == nil {
+		resp.Body.Close()
+	}
+}
+
+// desktopLoop (chế độ dịch vụ): Windows chuyển giữa màn hình làm việc và desktop bảo mật (màn hình khoá, hộp thoại
+// xin quyền) → khởi động lại bộ chụp hình trên desktop mới để thiết bị thấy và điều khiển được nó.
+func (a *App) desktopLoop() {
+	last := "Default"
+	for {
+		time.Sleep(200 * time.Millisecond)
+		name, ok := platform.InputDesktop()
+		if !ok || name == "" || name == last {
+			continue
+		}
+		a.logf("Windows chuyển sang desktop “%s” (trước đó “%s”) – chuyển bộ chụp hình theo", name, last)
+		last = name
+		for _, s := range a.Sessions() {
+			if s.videoUp.Load() {
+				go s.startVideo()
+			}
+		}
+	}
+}
+
 func main() {
+	// Gọi nội bộ: đặt FFmpeg lên desktop đang hiển thị (chế độ dịch vụ) – xem platform.RunOnDesktop.
+	if len(os.Args) > 3 && os.Args[1] == "-ondesk" {
+		platform.RunOnDesktop(os.Args[2], os.Args[3], os.Args[4:])
+		return
+	}
+	if len(os.Args) > 1 && serviceCommand(os.Args[1]) {
+		return
+	}
 	webFlag := flag.String("web", "", "thư mục giao diện web (mặc định: ./web cạnh file chạy)")
 	noTray := flag.Bool("notray", false, "không hiện biểu tượng khay hệ thống")
 	openUI := flag.Bool("open", false, "mở bảng điều khiển khi khởi động")
 	openClient := flag.Bool("client", false, "mở cửa sổ kết nối tới máy khác")
+	sysFlag := flag.Bool("system", false, "do dịch vụ TailDesk khởi động (quyền hệ thống)")
+	autoFlag := flag.Bool("autostart", false, "tự chạy lúc đăng nhập: nếu TailDesk đã chạy sẵn thì thoát, không mở cửa sổ")
 	flag.Parse()
+	sysMode := *sysFlag && platform.IsSystem()
 
 	platform.EnableDPIAwareness()
 	tuneNote := platform.TuneSelf()
@@ -290,14 +348,28 @@ func main() {
 	exeDir := filepath.Dir(exe)
 
 	cfg := LoadConfig()
-	if !platform.SingleInstance("Global\\TailDeskHost") {
-		// TailDesk đã chạy sẵn: chỉ mở cửa sổ được yêu cầu rồi thoát.
-		kind := "admin"
-		if *openClient {
-			kind = "client"
+	const instName = "Global\\TailDeskHost"
+	if !platform.SingleInstance(instName) {
+		if !sysMode {
+			if *autoFlag { // dịch vụ đã chạy TailDesk trước rồi
+				return
+			}
+			// TailDesk đã chạy sẵn: chỉ mở cửa sổ được yêu cầu rồi thoát.
+			kind := "admin"
+			if *openClient {
+				kind = "client"
+			}
+			openWindowDirect(kind, cfg.Get().Port)
+			return
 		}
-		openWindowDirect(kind, cfg.Get().Port)
-		return
+		// Bản quyền hệ thống (dịch vụ) thay cho bản quyền thường đang chạy: nhờ bản kia thoát rồi nhận chỗ.
+		askQuit(cfg.Get().Port)
+		for i := 0; i < 40 && platform.OtherInstance(instName); i++ {
+			time.Sleep(250 * time.Millisecond)
+		}
+		if !platform.SingleInstance(instName) {
+			os.Exit(3)
+		}
 	}
 	logFile, _ := os.OpenFile(filepath.Join(configDir(), "taildesk.log"), os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
 	if logFile != nil {
@@ -348,6 +420,10 @@ func main() {
 	go a.tls.loop()
 	srv := &http.Server{Addr: fmt.Sprintf(":%d", c.Port), Handler: a.routes(), ReadHeaderTimeout: 10 * time.Second, ErrorLog: log.New(quietTLSLog{}, "", 0)}
 	ln, err := net.Listen("tcp", srv.Addr)
+	for try := 0; err != nil && try < 10; try++ { // bản cũ vừa thoát có thể còn giữ cổng vài giây
+		time.Sleep(500 * time.Millisecond)
+		ln, err = net.Listen("tcp", srv.Addr)
+	}
 	if err != nil {
 		a.logf("Lỗi máy chủ: %v", err)
 		platform.MessageBox("TailDesk", fmt.Sprintf("Không mở được cổng %d vì một chương trình khác đang dùng cổng này.\n\nHãy tắt chương trình đó, hoặc đổi \"port\" trong file:\n%s\n\n%v", c.Port, filepath.Join(configDir(), "config.json"), err))
@@ -358,6 +434,16 @@ func main() {
 		a.logf("Ưu tiên cho TailDesk: %s", tuneNote)
 	}
 	a.logf("TailDesk %s đang chạy: cổng %d (HTTP + HTTPS) và %d (UDP)", Version, c.Port, c.UDPPort)
+	switch platform.IntegrityNote() {
+	case "system":
+		platform.EnableDesktopFollow()
+		a.logf("Quyền hệ thống (dịch vụ TailDesk): điều khiển được màn hình khoá, hộp thoại xin quyền và cửa sổ quyền quản trị")
+		go a.desktopLoop()
+	case "admin":
+		a.logf("Quyền quản trị: điều khiển được cửa sổ quyền quản trị; màn hình khoá và hộp thoại xin quyền cần mục “Dịch vụ TailDesk” trong bộ cài")
+	default:
+		a.logf("Quyền thường: KHÔNG điều khiển được cửa sổ quyền quản trị, hộp thoại xin quyền và màn hình khoá – chạy lại bộ cài và chọn mục “Dịch vụ TailDesk”")
+	}
 	go func() {
 		if err := srv.Serve(tls.NewListener(tlsLn, a.tls.config())); err != nil && err != http.ErrServerClosed {
 			a.logf("Lỗi máy chủ HTTPS: %v", err)
@@ -370,15 +456,7 @@ func main() {
 		}
 	}()
 
-	quit := func() {
-		for _, s := range a.Sessions() {
-			s.Close("Máy host đã tắt TailDesk")
-		}
-		a.restoreDisplaysNow() // không để màn hình thật bị tắt khi TailDesk thoát
-		a.restoreMic(nil)
-		time.Sleep(300 * time.Millisecond)
-		os.Exit(0)
-	}
+	quit := func() { a.quit(0) }
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt)
 	go func() { <-sig; quit() }()

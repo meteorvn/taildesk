@@ -1,7 +1,6 @@
 package main
 
 import (
-	"sort"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime/debug"
+	"sort"
 	"strings"
 	"time"
 
@@ -67,6 +67,11 @@ func (a *App) routes() http.Handler {
 			s.Close("Máy host đã ngắt kết nối")
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
+	}))
+	mux.HandleFunc("POST /api/admin/quit", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, map[string]bool{"ok": true})
+		a.logf("Nhường chỗ cho bản TailDesk chạy quyền hệ thống (dịch vụ)")
+		go func() { time.Sleep(200 * time.Millisecond); a.quit(0) }()
 	}))
 	mux.HandleFunc("POST /api/admin/probe", a.admin(func(w http.ResponseWriter, r *http.Request) {
 		go a.ProbeEncoders(true)
@@ -192,6 +197,11 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 		resp["udpOk"] = a.udpErr == ""
 		resp["pen"] = platform.PenSupported()
 		resp["virtualDisplay"] = platform.VirtualDisplayAvailable()
+		resp["vdMax"], _ = a.vdMax()
+		resp["vdCount"] = a.vdCount()
+		// Đường truyền tới thiết bị đang hỏi, và có nên thử đường trực tiếp qua Internet không (khi Tailscale phải đi vòng).
+		path, relay := netPath(remoteIP(r))
+		resp["net"] = map[string]any{"path": path, "relay": relay, "direct": path == "ts-relay" && !cfg.NoDirect}
 		resp["defaults"] = map[string]any{"fps": cfg.DefaultFPS, "kbps": cfg.DefaultKbps, "mode": cfg.DefaultMode, "audio": cfg.Audio}
 	}
 	writeJSON(w, 200, resp)
@@ -231,6 +241,58 @@ func (a *App) handlePair(w http.ResponseWriter, r *http.Request) {
 // maxSessions: số phiên điều khiển tối đa cùng lúc (mỗi cửa sổ/màn hình một phiên).
 const maxSessions = 4
 
+// vdMax: số màn hình ảo tối đa nên dùng cùng lúc, tính theo card đồ hoạ của máy (mỗi màn hình ảo là thêm một luồng
+// chụp + mã hoá chạy song song trên GPU). Trả về kèm lý do để báo cho người dùng.
+func (a *App) vdMax() (int, string) {
+	vendor, mb := platform.GPUInfo()
+	hw := false
+	for _, e := range a.Encoders() {
+		if e.Vendor != "cpu" {
+			hw = true
+		}
+	}
+	if testMode && vendor != "" {
+		hw = true
+	}
+	n := 2
+	switch {
+	case !hw:
+		n = 1
+	case vendor == "intel":
+		n = 2
+	case mb >= 7000:
+		n = 4
+	case mb >= 3500:
+		n = 3
+	case mb > 0 && mb < 1500:
+		n = 1
+	}
+	if n > maxSessions {
+		n = maxSessions
+	}
+	why := "không có bộ mã hoá phần cứng"
+	if hw {
+		why = fmt.Sprintf("card %s, %d MB bộ nhớ đồ hoạ", vendor, mb)
+		if vendor == "" {
+			why = "chưa đọc được thông tin card đồ hoạ"
+		}
+	}
+	return n, why
+}
+
+// vdCount: số màn hình ảo đang được các phiên dùng.
+func (a *App) vdCount() int {
+	n := 0
+	for _, s := range a.Sessions() {
+		s.mu.Lock()
+		if s.vdisplay != nil {
+			n++
+		}
+		s.mu.Unlock()
+	}
+	return n
+}
+
 func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
 	caller, ok := a.authorize(r)
 	if !ok {
@@ -266,6 +328,12 @@ func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
 			old.Close("Máy đang có quá nhiều phiên cùng lúc – ngắt phiên cũ nhất")
 		}
 	}
+	if d := req.Settings.Display; d == "extend" || d == "only" {
+		if n, why := a.vdMax(); a.vdCount() >= n {
+			errJSON(w, 409, fmt.Sprintf("Máy tính này nên dùng tối đa %d màn hình ảo cùng lúc (%s). Hãy thu hồi bớt một màn hình ảo trước.", n, why))
+			return
+		}
+	}
 	sess, answer, err := a.StartSession(*caller, req.Offer, req.Settings)
 	if err != nil {
 		a.logf("Không tạo được phiên cho %s: %v", caller.Name, err)
@@ -278,7 +346,7 @@ func (a *App) handleSession(w http.ResponseWriter, r *http.Request) {
 	}
 	a.addSession(sess)
 	a.logf("%s đã kết nối (%s, %s)", caller.Name, caller.Via, caller.IP)
-	writeJSON(w, 200, map[string]any{"answer": answer, "codec": sess.settings.Codec, "session": sess.ID})
+	writeJSON(w, 200, map[string]any{"answer": answer, "codec": sess.settings.Codec, "session": sess.ID, "direct": sess.path == "direct"})
 }
 
 func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
@@ -307,7 +375,7 @@ func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
 	}
 	exe, _ := os.Executable()
 	writeJSON(w, 200, map[string]any{
-		"version": Version, "name": cfg.Name, "pin": pin, "pinExpires": exp,
+		"version": Version, "name": cfg.Name, "pin": pin, "pinExpires": exp, "priv": platform.IntegrityNote(), "service": serviceState(),
 		"tailscale": ts.Status(), "lanIPs": ips, "port": cfg.Port, "udpPort": cfg.UDPPort,
 		"sessions": sess, "devices": devs, "monitors": mons,
 		"encoders": a.Encoders(), "codecs": codecsAvailable(a.Encoders()), "probing": probing,
@@ -315,7 +383,7 @@ func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
 		"config": map[string]any{
 			"name": cfg.Name, "allowLan": cfg.AllowLAN, "allowTailscale": cfg.AllowTailscale,
 			"tailscaleAuto": cfg.TailscaleAuto, "allowedLogins": cfg.AllowedLogins, "tailscaleHttps": cfg.TailscaleHTTPS,
-			"defaultFps": cfg.DefaultFPS, "defaultKbps": cfg.DefaultKbps, "defaultMode": cfg.DefaultMode, "audio": cfg.Audio,
+			"defaultFps": cfg.DefaultFPS, "defaultKbps": cfg.DefaultKbps, "defaultMode": cfg.DefaultMode, "audio": cfg.Audio, "direct": !cfg.NoDirect,
 		},
 		"pen": platform.PenSupported(), "logs": logs, "exe": exe, "https": a.tls.State(),
 		"micInstall": func() map[string]any { r, st := a.micInstall.get(); return map[string]any{"running": r, "status": st} }(),
@@ -338,6 +406,7 @@ func (a *App) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		DefaultKbps    *int      `json:"defaultKbps"`
 		DefaultMode    *string   `json:"defaultMode"`
 		Audio          *bool     `json:"audio"`
+		Direct         *bool     `json:"direct"`
 	}
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<16)).Decode(&req) != nil {
 		errJSON(w, 400, "Dữ liệu không hợp lệ")
@@ -349,6 +418,9 @@ func (a *App) handleAdminConfig(w http.ResponseWriter, r *http.Request) {
 		}
 		if req.AllowLAN != nil {
 			c.AllowLAN = *req.AllowLAN
+		}
+		if req.Direct != nil {
+			c.NoDirect = !*req.Direct
 		}
 		if req.AllowTailscale != nil {
 			c.AllowTailscale = *req.AllowTailscale

@@ -84,7 +84,7 @@ func NewInjector() *Injector {
 
 func sendMouse(mi mouseInput) {
 	mi.Type = inputMouse
-	procSendInput.Call(1, uintptr(unsafe.Pointer(&mi)), sizeofInput)
+	onInputDesktop(func() { procSendInput.Call(1, uintptr(unsafe.Pointer(&mi)), sizeofInput) })
 }
 
 func sendKeys(ki []keybdInput) {
@@ -94,7 +94,7 @@ func sendKeys(ki []keybdInput) {
 	for i := range ki {
 		ki[i].Type = inputKeyboard
 	}
-	procSendInput.Call(uintptr(len(ki)), uintptr(unsafe.Pointer(&ki[0])), sizeofInput)
+	onInputDesktop(func() { procSendInput.Call(uintptr(len(ki)), uintptr(unsafe.Pointer(&ki[0])), sizeofInput) })
 }
 
 // MoveAbs di chuyển chuột tới toạ độ (x,y) trên toàn màn hình ảo (pixel thật).

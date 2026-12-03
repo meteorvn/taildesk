@@ -1,6 +1,7 @@
 // Phiên WebRTC: nhận hình/tiếng từ host, gửi thao tác điều khiển qua DataChannel.
 import { call } from './api.js';
 
+const STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'];
 const MIME = { h264: 'video/H264', h265: 'video/H265', av1: 'video/AV1' };
 
 // Liệt kê codec trình duyệt giải mã được, ưu tiên codec có giải mã phần cứng (tiết kiệm pin, trễ thấp).
@@ -38,7 +39,9 @@ export class Session extends EventTarget {
   emit(type, detail) { this.dispatchEvent(new CustomEvent(type, { detail })); }
 
   async start(videoEl, audioEl) {
-    const pc = this.pc = new RTCPeerConnection({ iceServers: [], bundlePolicy: 'max-bundle' });
+    // direct: thử truyền thẳng qua Internet (khi Tailscale phải đi vòng) → cần máy chủ STUN để biết địa chỉ công khai của thiết bị.
+    const direct = !!this.settings.direct;
+    const pc = this.pc = new RTCPeerConnection({ iceServers: direct ? [{ urls: STUN }] : [], bundlePolicy: 'max-bundle' });
     const vt = pc.addTransceiver('video', { direction: 'recvonly' });
     if (this.settings.audio) pc.addTransceiver('audio', { direction: 'recvonly' });
     // Đường gửi camera và micro được mở sẵn (chưa gửi gì). Khi bật chỉ cần gắn nguồn vào,
@@ -63,6 +66,8 @@ export class Session extends EventTarget {
       this.emit(k, v);
     };
     dc.onopen = () => { this.emit('open'); this.send(['hi']); };
+    // Kênh nhanh cho lệnh di chuột: không thứ tự, không gửi lại → không bao giờ đứng chờ một gói bị mất.
+    try { this.fast = pc.createDataChannel('fast', { ordered: false, maxRetransmits: 0 }); } catch {}
 
     pc.ontrack = e => {
       this.receivers = [...(this.receivers || []), e.receiver];
@@ -101,7 +106,7 @@ export class Session extends EventTarget {
     // Opus stereo cho âm thanh.
     offer.sdp = stereo(offer.sdp);
     await pc.setLocalDescription(offer);
-    await waitIce(pc, 1200);
+    await waitIce(pc, direct ? 3000 : 1200);
 
     const s = this.settings;
     const res = await call(this.host, '/api/session', {
@@ -109,7 +114,7 @@ export class Session extends EventTarget {
       body: { offer: pc.localDescription, settings: {
         codecs: list, fps: s.fps, kbps: s.kbps, monitor: s.monitor ?? -1, mode: s.mode,
         maxW: s.maxW || 0, maxH: s.maxH || 0, audio: !!s.audio, audioOut: s.audioOut, colorAccurate: !!s.colorAccurate, drawCursor: !!s.drawCursor, smooth: !!s.smooth, zeroDelay: !s.buffer,
-        display: s.display || 'clone', clientW: s.clientW || 0, clientH: s.clientH || 0, tab: s.tab || '' } },
+        display: s.display || 'clone', clientW: s.clientW || 0, clientH: s.clientH || 0, tab: s.tab || '', abr: s.abr !== false, direct } },
     });
     this.codec = res.codec;
     const ans = { type: res.answer.type, sdp: stereo(res.answer.sdp) };
@@ -143,8 +148,9 @@ export class Session extends EventTarget {
 
   // Mức chất lượng camera gửi sang máy tính. Hình nhỏ hơn → điện thoại mã hoá nhanh hơn, ít trễ hơn.
   static CAM = {
-    low: { w: 640, h: 360, fps: 20, kbps: 600 },
-    mid: { w: 960, h: 540, fps: 24, kbps: 1200 },
+    // Mọi mức đều 30 hình/giây (camera ảo trên máy tính chạy 30 hình/giây: gửi 20–24 hình/giây sẽ bị lặp khung, nhìn giật).
+    low: { w: 640, h: 360, fps: 30, kbps: 700 },
+    mid: { w: 960, h: 540, fps: 30, kbps: 1400 },
     high: { w: 1280, h: 720, fps: 30, kbps: 2500 },
   };
 
@@ -180,6 +186,11 @@ export class Session extends EventTarget {
     this.micTrack = track;
   }
 
+  // Gửi trên kênh nhanh (lệnh di chuột). Kênh chưa mở thì đi kênh thường.
+  sendFast(arr) {
+    if (this.fast && this.fast.readyState === 'open') { this.fast.send(JSON.stringify(arr)); this.sent = (this.sent || 0) + 1; }
+    else this.send(arr);
+  }
   send(arr) {
     if (this.dc && this.dc.readyState === 'open') { this.dc.send(JSON.stringify(arr)); this.sent = (this.sent || 0) + 1; }
   }
@@ -223,6 +234,8 @@ export class Session extends EventTarget {
     this._prev = { t: now, framesDecoded: v.framesDecoded, bytesReceived: v.bytesReceived, packetsLost: v.packetsLost, packetsReceived: v.packetsReceived,
       jitterBufferDelay: v.jitterBufferDelay, jitterBufferEmittedCount: v.jitterBufferEmittedCount, totalDecodeTime: v.totalDecodeTime, framesDropped: v.framesDropped };
     this.stats = st;
+    // Báo chất lượng đường truyền cho máy tính để nó tự chỉnh bitrate (máy tính từ bản 1.4.0).
+    if (this.hostAbr && p && this.settings.abr !== false) this.send(['net', { loss: +(st.loss || 0).toFixed(2), rtt: Math.round(st.rttMs || 0), kbps: Math.round(st.kbps || 0), fps: Math.round(st.fps || 0) }]);
     this.emit('clientstats', st);
   }
 

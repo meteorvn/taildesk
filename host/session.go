@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"math"
 	"net"
+	"os"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -64,6 +66,15 @@ type Session struct {
 	min         mediaIn      // camera/micro của thiết bị (media_in.go)
 	focusWatch  atomic.Bool  // thiết bị muốn biết khi nào đang ở ô nhập chữ (để tự hiện bàn phím ảo)
 	focus       atomic.Value // platform.FocusField mới nhất
+	relMu       sync.Mutex   // vị trí con trỏ đang theo dõi khi chuột bị khoá (moveRel)
+	relX, relY  int
+	relAt       time.Time
+	relVisible  bool
+	curHidden   atomic.Bool // con trỏ Windows đang ẩn (cursorLoop cập nhật)
+	abr         abrState    // tự chỉnh bitrate theo mạng (abr.go); dùng dưới s.mu
+	path, relay string      // loại đường truyền tới thiết bị (netpath.go)
+	fastSeq     float64     // số thứ tự lệnh di chuột mới nhất đã nhận trên kênh nhanh
+	shaper      *testShaper // chỉ có khi chạy thử: giả lập đường truyền hẹp
 	pads        *platform.Gamepads
 	padErr      bool
 	stats       SessionStats
@@ -94,7 +105,11 @@ func h264Fmtps() []string {
 	}
 }
 
-func (a *App) newAPI(codec string) (*webrtc.API, error) {
+// stunServers: máy chủ chỉ dùng để mỗi bên biết địa chỉ Internet công khai của mình (không chuyển tiếp dữ liệu).
+var stunServers = []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}
+
+// newAPI: direct = phiên thử đường truyền trực tiếp qua Internet → không dùng địa chỉ Tailscale, thêm địa chỉ công khai.
+func (a *App) newAPI(codec string, direct bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	fb := []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}, {Type: "ccm", Parameter: "fir"}, {Type: "goog-remb"}, {Type: "transport-cc"}}
 	pt := webrtc.PayloadType(96)
@@ -144,7 +159,12 @@ func (a *App) newAPI(codec string) (*webrtc.API, error) {
 	}
 	se := webrtc.SettingEngine{}
 	cfg := a.cfg.Get()
-	se.SetIPFilter(func(ip net.IP) bool { return iceIPAllowed(cfg, ip) })
+	if direct {
+		se.SetIPFilter(func(ip net.IP) bool { return !ip.IsLoopback() && !isTailscaleIP(ip) && !ip.IsLinkLocalUnicast() })
+		se.SetSTUNGatherTimeout(2500 * time.Millisecond)
+	} else {
+		se.SetIPFilter(func(ip net.IP) bool { return iceIPAllowed(cfg, ip) })
+	}
 	se.SetNetworkTypes([]webrtc.NetworkType{webrtc.NetworkTypeUDP4, webrtc.NetworkTypeUDP6})
 	// Thiết bị mất hẳn (tắt app, mất mạng) → kết thúc phiên sau khoảng 15 giây thay vì 30 giây,
 	// để màn hình ảo, tay cầm ảo… được gỡ sớm.
@@ -202,11 +222,21 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 			}
 		}
 	}
-	api, err := a.newAPI(s.Codec)
+	// Đường truyền trực tiếp: việc bắt tay (xác thực, trao đổi khoá) vẫn đi trong Tailscale; chỉ hình/tiếng/điều khiển –
+	// vốn đã được mã hoá đầu-cuối bằng khoá vừa trao đổi – đi thẳng giữa hai máy qua Internet.
+	direct := s.Direct && !cfg.NoDirect && (isTailscaleIP(net.ParseIP(caller.IP)) || testMode && os.Getenv("TAILDESK_TEST_PATH") == "ts-relay")
+	if direct && testMode && os.Getenv("TAILDESK_TEST_DIRECT") == "fail" {
+		return nil, nil, errors.New("direct: (thử) không lấy được địa chỉ công khai")
+	}
+	api, err := a.newAPI(s.Codec, direct)
 	if err != nil {
 		return nil, nil, err
 	}
-	pc, err := api.NewPeerConnection(webrtc.Configuration{})
+	pcCfg := webrtc.Configuration{}
+	if direct {
+		pcCfg.ICEServers = []webrtc.ICEServer{{URLs: stunServers}}
+	}
+	pc, err := api.NewPeerConnection(pcCfg)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -216,6 +246,17 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		pc: pc, inj: platform.NewInjector(), ctx: ctx, cancel: cancel,
 		monitors: monitors, mon: monitors[s.Monitor], sentShapes: map[uintptr]bool{},
 		opened: make(chan struct{}),
+	}
+	sess.path, sess.relay = netPath(net.ParseIP(caller.IP))
+	if direct {
+		sess.path = "direct"
+		a.logf("Phiên %s: thử đường truyền trực tiếp qua Internet (Tailscale tới thiết bị này đang đi vòng qua máy chủ trung chuyển %s)", sess.ID, sess.relay)
+	}
+	if s.ABR {
+		sess.abr = newABR(s.Kbps, sess.path)
+	}
+	if testMode {
+		sess.shaper = newTestShaper(func(p *rtp.Packet) { sess.video.WriteRTP(p) })
 	}
 	fail := func(err error) (*Session, *webrtc.SessionDescription, error) {
 		sess.Close("lỗi khởi tạo")
@@ -257,6 +298,12 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	}
 
 	pc.OnDataChannel(func(dc *webrtc.DataChannel) {
+		// Kênh "fast": chỉ chở lệnh di chuột, không thứ tự và không gửi lại. Mất một gói thì lệnh kế tiếp thay thế ngay,
+		// thay vì cả kênh điều khiển phải đứng chờ gói đó được gửi lại (kéo trễ chuột lên hàng trăm ms khi mạng rớt gói).
+		if dc.Label() == "fast" {
+			dc.OnMessage(func(m webrtc.DataChannelMessage) { sess.handle(m.Data) })
+			return
+		}
 		if dc.Label() != "input" {
 			return
 		}
@@ -314,6 +361,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	}
 	// Không có địa chỉ nào để thiết bị gửi tới thì kết nối chắc chắn thất bại sau 15 giây: báo ngay nguyên nhân.
 	if !strings.Contains(pc.LocalDescription().SDP, "a=candidate:") {
+		if direct {
+			return fail(errors.New("direct: máy host không lấy được địa chỉ Internet công khai"))
+		}
 		a.logf("Phiên %s: máy host không có địa chỉ mạng hợp lệ (LAN %v, Tailscale %v) – kiểm tra mạng/Tailscale trên máy host", sess.ID, cfg.AllowLAN, cfg.AllowTailscale)
 		return fail(errors.New("Máy host chưa có địa chỉ mạng hợp lệ (LAN/Tailscale chưa sẵn sàng). Kiểm tra mạng hoặc Tailscale trên máy host rồi thử lại."))
 	}
@@ -332,18 +382,27 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		if id := sess.playoutID.Load(); id > 0 && id < 15 {
 			p.SetExtension(uint8(id), []byte{0, 0, 0}) // min = max = 0 ms
 		}
+		if sess.shaper != nil {
+			sess.shaper.push(p)
+			return
+		}
 		sess.video.WriteRTP(p)
 	}, a.logf)
 	if err != nil {
 		return fail(err)
 	}
+	sess.vpipe.onDesk = true
 	if len(videoPlan(encs, s, sess.mon)) == 0 {
 		return fail(errors.New("không có bộ mã hoá video phù hợp cho màn hình này"))
 	}
 	if s.Audio {
 		sess.apipe, err = newMediaPipe("Audio", a.ffmpeg, 480, 48000, func(p *rtp.Packet) { sess.audio.WriteRTP(p) }, a.logf)
 		if err == nil {
-			go runAudio(ctx, sess.apipe, a.logf)
+			akbps := 128
+			if sess.path != "lan" && sess.path != "ts-direct" { // đường truyền hẹp (đi vòng/chưa rõ): dành băng thông cho hình
+				akbps = 72
+			}
+			go runAudio(ctx, sess.apipe, akbps, a.logf)
 		}
 	}
 	sess.applyAudioOut()
@@ -354,6 +413,37 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	return sess, pc.LocalDescription(), nil
 }
 
+// effective: cài đặt thực dùng cho encoder = cài đặt người dùng chọn, với bitrate do bộ tự chỉnh quyết định. Bitrate thấp
+// thì giảm thêm khung hình/giây và độ phân giải: mỗi khung hình được nhiều bit hơn nên vẫn rõ thay vì vỡ khối.
+// Gọi khi đang giữ s.mu.
+func (s *Session) effective() StreamSettings {
+	set := s.settings
+	if !s.abr.on || s.abr.target <= 0 {
+		return set
+	}
+	set.Kbps = min(set.Kbps, s.abr.target)
+	set.exact = true
+	if set.Kbps < 2500 && set.FPS > 30 {
+		set.FPS = 30
+	}
+	capH := 0
+	switch {
+	case set.Kbps < 1500:
+		capH = 720
+	case set.Kbps < 4000:
+		capH = 1080
+	case set.Kbps < 8000:
+		capH = 1440
+	}
+	if capH > 0 && (set.MaxH == 0 || set.MaxH > capH) {
+		set.MaxW, set.MaxH = capH*4, capH
+	}
+	if set.Kbps <= 10000 {
+		set.Smooth = true
+	}
+	return set
+}
+
 func (s *Session) startVideo() error {
 	s.videoMu.Lock()
 	defer s.videoMu.Unlock()
@@ -361,7 +451,7 @@ func (s *Session) startVideo() error {
 		return s.ctx.Err()
 	}
 	s.mu.Lock()
-	mon, set := s.mon, s.settings
+	mon, set := s.mon, s.effective()
 	s.mu.Unlock()
 	var lastErr error
 	plan := videoPlan(s.app.Encoders(), set, mon)
@@ -381,7 +471,11 @@ func (s *Session) startVideo() error {
 			for tries := 0; err != nil && captureBlocked(err) && s.ctx.Err() == nil; tries++ {
 				if tries == 0 {
 					s.app.logf("Video: Windows tạm chưa cho chụp màn hình (màn hình khoá, hộp thoại UAC hoặc đang đổi chế độ hiển thị) – chờ và thử lại")
-					s.send("mediainfo", map[string]string{"note": "Máy tính đang ở màn hình khoá hoặc hộp thoại xin quyền nên chưa lấy được hình. Đang thử lại…"})
+					note := "Máy tính đang ở màn hình khoá hoặc hộp thoại xin quyền nên chưa lấy được hình. Đang thử lại…"
+					if !platform.IsSystem() {
+						note = "Máy tính đang ở màn hình khoá hoặc hộp thoại xin quyền. Muốn thấy và điều khiển được màn hình này, chạy lại bộ cài TailDesk trên máy tính và chọn mục “Dịch vụ TailDesk”."
+					}
+					s.send("mediainfo", map[string]string{"note": note})
 				}
 				if tries >= 40 { // ~30 giây
 					return errors.New("Windows chưa cho chụp màn hình (máy tính đang ở màn hình khoá hoặc hộp thoại xin quyền). Hãy thử kết nối lại sau")
@@ -404,7 +498,8 @@ func (s *Session) startVideo() error {
 			s.lastIDR = time.Now()
 			s.mu.Unlock()
 			s.videoUp.Store(true)
-			s.app.logf("Video: %s, %s %dfps %dkbps, %s", att, strings.ToUpper(set.Codec), set.FPS, set.Kbps, mon.Name)
+			tw, th, _ := targetSize(mon, set)
+			s.app.logf("Video: %s, %s %d×%d %dfps %dkbps, %s", att, strings.ToUpper(set.Codec), tw, th, set.FPS, set.Kbps, mon.Name)
 			return nil
 		}
 	}
@@ -504,7 +599,7 @@ func (s *Session) statsLoop() {
 			f := float64(s.frames.Swap(0)) / dt
 			kb := float64(s.bytes.Swap(0)) * 8 / 1000 / dt
 			s.mu.Lock()
-			w, h, _ := targetSize(s.mon, s.settings)
+			w, h, _ := targetSize(s.mon, s.effective())
 			s.stats = SessionStats{FPS: math.Round(f), Kbps: math.Round(kb), Encoder: s.encoder, Codec: s.settings.Codec, Width: w, Height: h, Monitor: s.settings.Monitor, Inputs: s.inputs.Load()}
 			st := s.stats
 			s.mu.Unlock()
@@ -536,13 +631,18 @@ func (s *Session) send(kind string, v any) {
 }
 
 func (s *Session) sendMonitors() {
+	vdMax, _ := s.app.vdMax()
+	vdCount := s.app.vdCount()
 	s.mu.Lock()
-	w, h, _ := targetSize(s.mon, s.settings)
+	eff := s.effective()
+	w, h, _ := targetSize(s.mon, eff)
 	info := map[string]any{
 		"monitors": s.monitors, "current": s.settings.Monitor, "codec": s.settings.Codec,
 		"encoder": s.encoder, "width": w, "height": h, "fps": s.settings.FPS, "kbps": s.settings.Kbps,
+		"nowKbps": eff.Kbps, "nowFps": eff.FPS, "abr": s.abr.on, "path": s.path, "relay": s.relay,
 		"mode": s.settings.Mode, "pen": platform.PenSupported(), "touch": platform.PenSupported(), "host": s.app.cfg.Get().Name,
-		"caps": mediaCaps(), "audioOut": s.settings.AudioOut,
+		"caps": mediaCaps(), "audioOut": s.settings.AudioOut, "priv": platform.IntegrityNote(),
+		"vdMax": vdMax, "vdCount": vdCount, "virtual": s.vdisplay != nil,
 	}
 	s.mu.Unlock()
 	s.send("hello", info)
@@ -568,6 +668,11 @@ func (s *Session) onOpen() {
 func (s *Session) cursorLoop() {
 	t := time.NewTicker(8 * time.Millisecond)
 	defer t.Stop()
+	var desk platform.DeskFollower
+	if platform.DesktopFollowing() { // chế độ dịch vụ: đọc con trỏ của desktop đang hiển thị (kể cả màn hình khoá)
+		runtime.LockOSThread()
+		defer runtime.UnlockOSThread()
+	}
 	var last platform.CursorState
 	var lastCaret platform.Caret
 	lastNoPos := false
@@ -595,7 +700,9 @@ func (s *Session) cursorLoop() {
 				lastCaret, lastNoPos = cr, noPos
 			}
 		}
+		desk.Follow()
 		c := platform.GetCursor()
+		s.curHidden.Store(!c.Visible)
 		if c == last && time.Since(lastSent) < time.Second {
 			continue
 		}
@@ -654,6 +761,33 @@ func (s *Session) toScreen(nx, ny float64) (int, int) {
 	return m.X + int(math.Round(nx*float64(m.W-1))), m.Y + int(math.Round(ny*float64(m.H-1)))
 }
 
+// moveRel: chuột bị khoá ở thiết bị gửi độ dời. Khi con trỏ Windows đang HIỆN (màn hình làm việc, menu của game), con trỏ
+// được đặt thẳng tới vị trí mới theo tỉ lệ 1:1 – không qua bộ tăng tốc chuột của Windows – nên thiết bị vẽ trước được
+// đúng vị trí con trỏ mà không phải chờ hình về. Khi con trỏ đang ẨN (game đang điều khiển góc nhìn), gửi độ dời thô
+// đúng như game cần.
+func (s *Session) moveRel(dx, dy int) {
+	if dx == 0 && dy == 0 {
+		return
+	}
+	now := time.Now()
+	s.relMu.Lock()
+	defer s.relMu.Unlock()
+	vis := !s.curHidden.Load()
+	if now.Sub(s.relAt) > 120*time.Millisecond || vis != s.relVisible { // lâu chưa di chuyển, hoặc con trỏ vừa hiện/ẩn → lấy lại vị trí thật
+		c := platform.GetCursor()
+		s.relX, s.relY, s.relVisible = c.X, c.Y, vis
+	}
+	s.relAt = now
+	if !s.relVisible {
+		s.inj.MoveRel(dx, dy)
+		return
+	}
+	vx, vy, vw, vh := platform.VirtualScreen()
+	s.relX = max(vx, min(vx+vw-1, s.relX+dx))
+	s.relY = max(vy, min(vy+vh-1, s.relY+dy))
+	s.inj.MoveAbs(s.relX, s.relY)
+}
+
 // handle xử lý thông điệp điều khiển từ client: ["loại", tham số...]
 func (s *Session) handle(data []byte) {
 	var a []any
@@ -669,11 +803,22 @@ func (s *Session) handle(data []byte) {
 		return nil
 	}
 	switch kind {
-	case "m": // di chuyển tuyệt đối
+	case "m": // di chuyển tuyệt đối: ["m", x, y, số thứ tự]
+		if q := num(arg(3)); q > 0 { // lệnh đến trễ hơn một lệnh mới hơn (kênh nhanh không giữ thứ tự) → bỏ
+			s.relMu.Lock()
+			stale := q < s.fastSeq
+			if !stale {
+				s.fastSeq = q
+			}
+			s.relMu.Unlock()
+			if stale {
+				return
+			}
+		}
 		x, y := s.toScreen(num(arg(1)), num(arg(2)))
 		s.inj.MoveAbs(x, y)
-	case "r": // di chuyển tương đối
-		s.inj.MoveRel(int(num(arg(1))), int(num(arg(2))))
+	case "r": // di chuyển tương đối (chế độ game/khoá chuột)
+		s.moveRel(int(num(arg(1))), int(num(arg(2))))
 	case "b": // nút chuột
 		s.inj.Button(int(num(arg(1))), boolv(arg(2)))
 	case "w": // cuộn
@@ -736,6 +881,11 @@ func (s *Session) handle(data []byte) {
 		}
 		s.settings.MaxW, s.settings.MaxH = q.MaxW, q.MaxH
 		s.settings.normalize(s.app.cfg.Get())
+		if s.abr.on { // người dùng đổi mức tối đa: giữ mức đang dùng nếu vẫn nằm trong giới hạn mới
+			s.abr.ceil = s.settings.Kbps
+			s.abr.floor = min(s.abr.floor, s.abr.ceil)
+			s.abr.target = max(s.abr.floor, min(s.abr.target, s.abr.ceil))
+		}
 		s.mu.Unlock()
 		go func() {
 			s.applyAudioOut()
@@ -782,6 +932,25 @@ func (s *Session) handle(data []byte) {
 		if m, ok := arg(1).(map[string]any); ok {
 			b := func(k string) bool { v, _ := m[k].(bool); return v }
 			go s.setMedia(b("cam"), b("mic"), b("micDefault"))
+		}
+	case "net": // ["net", {loss, rtt, kbps, fps}] – thiết bị báo chất lượng đường truyền mỗi giây
+		b, _ := json.Marshal(arg(1))
+		var sm abrSample
+		if json.Unmarshal(b, &sm) != nil {
+			return
+		}
+		s.mu.Lock()
+		sent := s.stats.Kbps
+		n, why := s.abr.observe(time.Now(), sm, sent)
+		ceil := s.abr.ceil
+		s.mu.Unlock()
+		if n > 0 && s.videoUp.Load() {
+			s.app.logf("Phiên %s: %s → bitrate %.1f Mbps (tối đa %.1f)", s.ID, why, float64(n)/1000, float64(ceil)/1000)
+			go func() {
+				if s.startVideo() == nil {
+					s.sendMonitors()
+				}
+			}()
 		}
 	case "bye": // thiết bị chủ động ngắt → dọn dẹp ngay, không chờ hết thời gian chờ mạng
 		go s.Close("Thiết bị đã ngắt kết nối")
@@ -837,7 +1006,7 @@ func (s *Session) close(reason string) {
 		s.app.camOwner = nil
 	}
 	s.app.mu.Unlock()
-	s.app.restoreMic(s) // trả lại micro mặc định nếu phiên này đang mượn
+	s.app.restoreMic(s)      // trả lại micro mặc định nếu phiên này đang mượn
 	s.app.hostMute(s, false) // trả lại trạng thái loa như trước khi kết nối (nếu không còn phiên nào cần tắt)
 	if s.vpipe != nil {
 		s.vpipe.Close()

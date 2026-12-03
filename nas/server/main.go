@@ -38,6 +38,12 @@ func (s *store) load() {
 	if err == nil {
 		json.Unmarshal(b, s)
 	}
+	// Từ TailDesk 1.4.0 máy tính dùng cổng 4199 (trước là 41990): máy đã lưu với cổng mặc định cũ được chuyển theo.
+	for i := range s.Hosts {
+		if s.Hosts[i].Port == 41990 {
+			s.Hosts[i].Port = 4199
+		}
+	}
 }
 
 func (s *store) save() {
@@ -130,7 +136,7 @@ func main() {
 
 	st := &store{path: filepath.Join(dataDir, "hosts.json")}
 	st.load()
-	// Thêm sẵn máy host từ biến môi trường: DEFAULT_HOSTS="Máy chính=192.168.1.20:41990,Laptop=100.101.102.103"
+	// Thêm sẵn máy host từ biến môi trường: DEFAULT_HOSTS="Máy chính=192.168.1.20:4199,Laptop=100.101.102.103"
 	if seeds := os.Getenv("DEFAULT_HOSTS"); seeds != "" && len(st.Hosts) == 0 {
 		for _, item := range strings.Split(seeds, ",") {
 			name, addr, ok := strings.Cut(strings.TrimSpace(item), "=")
@@ -138,7 +144,7 @@ func main() {
 				addr, name = name, ""
 			}
 			host, p, err := net.SplitHostPort(addr)
-			pn := 41990
+			pn := 4199
 			if err != nil {
 				host = addr
 			} else if v, e := net.LookupPort("tcp", p); e == nil {
@@ -174,7 +180,7 @@ func main() {
 			return
 		}
 		if h.Port <= 0 || h.Port > 65535 {
-			h.Port = 41990
+			h.Port = 4199
 		}
 		if len(h.Name) > 80 {
 			h.Name = h.Name[:80]

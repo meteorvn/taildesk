@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"os"
 	"os/exec"
 	"strings"
 	"sync"
@@ -37,7 +38,10 @@ type StreamSettings struct {
 	ClientH       int      `json:"clientH"`
 	ZeroDelay     bool     `json:"zeroDelay"` // yêu cầu trình duyệt hiển thị ngay (playout-delay = 0)
 	AudioOut      string   `json:"audioOut"`  // client | host | both: âm thanh phát ở đâu
-	Tab           string   `json:"tab"`       // mã của tab/cửa sổ client: kết nối lại từ đúng tab đó thì thay phiên cũ, tab khác thì chạy song song
+	Direct        bool     `json:"direct"`    // thử truyền hình/tiếng thẳng qua Internet (ngoài Tailscale) – dùng khi Tailscale phải đi vòng
+	ABR           bool     `json:"abr"`       // thiết bị có báo chất lượng mạng → máy host tự chỉnh bitrate (bitrate đã chọn là mức tối đa)
+	Tab           string   `json:"tab"`
+	exact         bool     // bitrate là giới hạn đúng của đường truyền (tự chỉnh theo mạng) → không cộng thêm cho H.264       // mã của tab/cửa sổ client: kết nối lại từ đúng tab đó thì thay phiên cũ, tab khác thì chạy song song
 }
 
 func (s *StreamSettings) normalize(cfg Config) {
@@ -203,9 +207,23 @@ func safeEncoderArgs(e Encoder, s StreamSettings) []string {
 	return args
 }
 
+// qualityCap: trần chất lượng (mức lượng tử hoá nhỏ nhất). Không có trần, encoder tiêu hết bitrate được cấp kể cả khi hình
+// đã nét tới mức mắt không phân biệt được nữa – phí băng thông. Có trần, cảnh đơn giản (màn hình làm việc, cuộn trang, video nhỏ)
+// chỉ dùng phần bitrate thật sự cần; cảnh phức tạp vẫn dùng tới mức đã đặt. Chế độ Đồ hoạ để trần cao hơn cho chữ và màu.
+func qualityCap(e Encoder, s StreamSettings) int {
+	q := map[string]int{"gaming": 21, "balanced": 19, "graphics": 14}[s.Mode]
+	if s.ColorAccurate {
+		q = min(q, 12)
+	}
+	if e.Codec == "av1" { // AV1 dùng thang 0–255
+		q = q * 4
+	}
+	return q
+}
+
 func encoderArgs(e Encoder, s StreamSettings) []string {
 	kbps := s.Kbps
-	if e.Codec == "h264" {
+	if e.Codec == "h264" && !s.exact {
 		kbps = kbps * 13 / 10 // H.264 cần nhiều bitrate hơn để đạt cùng chất lượng
 	}
 	b := fmt.Sprintf("%dk", kbps)
@@ -222,6 +240,9 @@ func encoderArgs(e Encoder, s StreamSettings) []string {
 	buf := fmt.Sprintf("%dk", kbps*vbvFrames/s.FPS+1)
 	gop := fmt.Sprint(s.FPS * 4)
 	rate := []string{"-b:v", b, "-maxrate", b, "-bufsize", buf, "-g", gop}
+	if q := qualityCap(e, s); q > 0 {
+		rate = append(rate, "-qmin", fmt.Sprint(q))
+	}
 
 	switch e.Vendor {
 	case "nvidia":
@@ -312,6 +333,10 @@ func (r *rtpRewriter) apply(p *rtp.Packet, now time.Time) {
 }
 
 // MediaPipe chạy một tiến trình FFmpeg và chuyển các gói RTP nó phát ra cho WebRTC.
+//
+// Đổi encoder KHÔNG gián đoạn: Start chạy tiến trình mới trong lúc tiến trình cũ vẫn phát hình. Gói đầu tiên của tiến
+// trình mới (nhận ra nhờ mã nguồn SSRC khác) là khung hình chính; từ đó chuyển hẳn sang luồng mới và tắt tiến trình cũ.
+// Nhờ vậy đổi bitrate/độ phân giải/màn hình hay xin lại khung hình chính không còn làm hình đứng 0,5–1 giây.
 type MediaPipe struct {
 	name     string
 	ff       string
@@ -321,13 +346,19 @@ type MediaPipe struct {
 	rw       rtpRewriter
 
 	mu      sync.Mutex
-	cmd     *exec.Cmd
+	cmd     *exec.Cmd // tiến trình đang phát
+	next    *exec.Cmd // tiến trình mới đang khởi động (chưa có gói nào)
 	gen     int64
 	lastPkt atomic.Int64 // unix nano của gói gần nhất
 	closed  bool
 	stderr  []string
 
+	curSSRC, oldSSRC uint32       // chỉ readLoop dùng
+	hasSSRC          bool         // chỉ readLoop dùng
+	switches         atomic.Int64 // số lần chuyển sang luồng (SSRC) mới
+
 	boostLogged bool
+	onDesk      bool // tiến trình này chụp màn hình → cần chạy trên desktop đang hiển thị
 }
 
 func newMediaPipe(name, ff string, gapTS, rate uint32, onPacket func(*rtp.Packet), logf func(string, ...any)) (*MediaPipe, error) {
@@ -355,6 +386,26 @@ func (m *MediaPipe) readLoop() {
 		if p.Unmarshal(buf[:n]) != nil || p.PayloadType >= 72 && p.PayloadType <= 76 { // bỏ qua RTCP
 			continue
 		}
+		switch {
+		case !m.hasSSRC:
+			m.hasSSRC, m.curSSRC = true, p.SSRC
+			m.switches.Add(1)
+		case p.SSRC == m.curSSRC:
+		case p.SSRC == m.oldSSRC:
+			continue // gói còn sót của tiến trình cũ sau khi đã chuyển sang luồng mới
+		default: // tiến trình mới bắt đầu phát → chuyển sang nó, tắt tiến trình cũ
+			m.oldSSRC, m.curSSRC = m.curSSRC, p.SSRC
+			m.switches.Add(1)
+			m.mu.Lock()
+			if m.next != nil {
+				old := m.cmd
+				m.cmd, m.next = m.next, nil
+				if old != nil && old.Process != nil {
+					old.Process.Kill()
+				}
+			}
+			m.mu.Unlock()
+		}
 		now := time.Now()
 		m.lastPkt.Store(now.UnixNano())
 		m.rw.apply(&p, now)
@@ -363,17 +414,32 @@ func (m *MediaPipe) readLoop() {
 }
 
 // Start chạy FFmpeg với tham số cho trước; stdin (nếu có) dùng cho âm thanh.
-// Trả lỗi nếu sau `wait` vẫn chưa có gói RTP nào.
+// Tiến trình đang chạy (nếu có) tiếp tục phát cho tới khi tiến trình mới ra gói đầu tiên.
+// Trả lỗi nếu sau `wait` tiến trình mới vẫn chưa có gói RTP nào (khi đó tiến trình cũ vẫn được giữ).
 func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) error {
-	m.Stop()
 	m.mu.Lock()
 	if m.closed {
 		m.mu.Unlock()
 		return errors.New("đã đóng")
 	}
+	if m.next != nil && m.next.Process != nil { // lần khởi động trước còn dang dở
+		m.next.Process.Kill()
+		m.next = nil
+	}
+	if m.cmd != nil && m.cmd.ProcessState != nil { // tiến trình cũ đã tự dừng
+		m.cmd = nil
+	}
 	m.gen++
 	gen := m.gen
 	cmd := exec.Command(m.ff, args...)
+	if m.onDesk && platform.DesktopFollowing() {
+		// Chế độ dịch vụ: FFmpeg phải nằm trên đúng desktop đang hiển thị (màn hình làm việc, màn hình khoá hay hộp thoại
+		// xin quyền) thì mới chụp được hình của nó.
+		if desk, ok := platform.InputDesktop(); ok && desk != "" {
+			self, _ := os.Executable()
+			cmd = exec.Command(self, append([]string{"-ondesk", desk, m.ff}, args...)...)
+		}
+	}
 	platform.ConfigureCmd(cmd)
 	cmd.Stdin = stdin
 	errPipe, _ := cmd.StderrPipe()
@@ -387,7 +453,12 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 		m.boostLogged = true
 		m.logf("Ưu tiên %s: CPU cao, %s", m.name, r)
 	}
-	m.cmd = cmd
+	if m.cmd == nil {
+		m.cmd = cmd // không có tiến trình cũ: đây là tiến trình đang phát
+	} else {
+		m.next = cmd
+	}
+	switched := m.switches.Load()
 	m.mu.Unlock()
 
 	go func() {
@@ -395,7 +466,7 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 		for sc.Scan() {
 			line := sc.Text()
 			m.mu.Lock()
-			if len(m.stderr) < 30 {
+			if m.gen == gen && len(m.stderr) < 30 {
 				m.stderr = append(m.stderr, line)
 			}
 			m.mu.Unlock()
@@ -403,24 +474,42 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 	}()
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
+	// abandon: tiến trình mới không dùng được → bỏ nó, giữ nguyên tiến trình cũ (nếu còn).
+	abandon := func() {
+		m.mu.Lock()
+		if m.next == cmd {
+			m.next = nil
+		} else if m.cmd == cmd {
+			m.cmd = nil
+		}
+		m.mu.Unlock()
+		if cmd.Process != nil {
+			cmd.Process.Kill()
+		}
+	}
 
 	startedAt := time.Now().UnixNano()
 	deadline := time.After(wait)
-	tick := time.NewTicker(20 * time.Millisecond)
+	tick := time.NewTicker(10 * time.Millisecond)
 	defer tick.Stop()
 	for {
 		select {
 		case err := <-exited:
+			abandon()
 			return fmt.Errorf("FFmpeg dừng: %v – %s", err, m.lastErr())
 		case <-deadline:
-			m.Stop()
+			abandon()
 			return fmt.Errorf("FFmpeg không xuất hình sau %v – %s", wait, m.lastErr())
 		case <-tick.C:
-			if m.lastPkt.Load() > startedAt {
+			m.mu.Lock()
+			playing := m.cmd == cmd
+			m.mu.Unlock()
+			// Đang phát = readLoop đã chuyển sang luồng của tiến trình này (hoặc nó là tiến trình đầu tiên và đã có gói).
+			if playing && (m.switches.Load() != switched || m.lastPkt.Load() > startedAt) {
 				go func() {
 					err := <-exited
 					m.mu.Lock()
-					same := m.gen == gen && !m.closed
+					same := m.gen == gen && !m.closed && m.cmd == cmd
 					m.mu.Unlock()
 					if same {
 						m.logf("%s: FFmpeg dừng bất ngờ (%v) – %s", m.name, err, m.lastErr())
@@ -448,12 +537,14 @@ func (m *MediaPipe) Healthy(maxSilence time.Duration) bool {
 
 func (m *MediaPipe) Stop() {
 	m.mu.Lock()
-	cmd := m.cmd
-	m.cmd = nil
+	cmd, next := m.cmd, m.next
+	m.cmd, m.next = nil, nil
 	m.gen++
 	m.mu.Unlock()
-	if cmd != nil && cmd.Process != nil {
-		cmd.Process.Kill()
+	for _, c := range []*exec.Cmd{cmd, next} {
+		if c != nil && c.Process != nil {
+			c.Process.Kill()
+		}
 	}
 }
 
@@ -468,7 +559,7 @@ func (m *MediaPipe) Close() {
 // ---------- Âm thanh ----------
 
 // runAudio thu âm thanh hệ thống (WASAPI loopback) → FFmpeg Opus độ trễ thấp → RTP.
-func runAudio(ctx context.Context, pipe *MediaPipe, logf func(string, ...any)) {
+func runAudio(ctx context.Context, pipe *MediaPipe, kbps int, logf func(string, ...any)) {
 	for ctx.Err() == nil {
 		err := platform.CaptureLoopback(ctx, func(f platform.AudioFormat) (io.Writer, error) {
 			pr, pw := io.Pipe()
@@ -476,7 +567,7 @@ func runAudio(ctx context.Context, pipe *MediaPipe, logf func(string, ...any)) {
 				"-probesize", "32", "-analyzeduration", "0", "-fflags", "nobuffer", // không đợi dò dữ liệu → âm thanh ra ngay
 				"-f", f.FFmpegFormat(), "-ar", fmt.Sprint(f.SampleRate), "-ac", fmt.Sprint(f.Channels), "-i", "pipe:0",
 				"-af", "aresample=48000:async=1", "-ac", "2",
-				"-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "10", "-b:a", "160k",
+				"-c:a", "libopus", "-application", "lowdelay", "-frame_duration", "10", "-b:a", fmt.Sprintf("%dk", kbps),
 				"-flush_packets", "1", "-f", "rtp", fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1100", pipe.Port())}
 			go func() {
 				if err := pipe.Start(args, pr, 30*time.Second); err != nil && ctx.Err() == nil {

@@ -173,8 +173,8 @@ func TestSelfSignedPersists(t *testing.T) {
 // Kết nối im lặng hoặc đóng sớm không được làm treo cổng.
 func TestLoopbackOrigin(t *testing.T) {
 	for o, want := range map[string]bool{
-		"http://127.0.0.1:41990": true, "https://127.0.0.1:41990": true, "http://localhost:41990": true, "https://[::1]:41990": true,
-		"http://127.0.0.1.evil.example": false, "http://192.168.1.5:41990": false, "https://may.tail1.ts.net:41990": false, "null": false, "file://": false,
+		"http://127.0.0.1:4199": true, "https://127.0.0.1:4199": true, "http://localhost:4199": true, "https://[::1]:4199": true,
+		"http://127.0.0.1.evil.example": false, "http://192.168.1.5:4199": false, "https://may.tail1.ts.net:4199": false, "null": false, "file://": false,
 	} {
 		if got := loopbackOrigin(o); got != want {
 			t.Errorf("loopbackOrigin(%q) = %v, muốn %v", o, got, want)

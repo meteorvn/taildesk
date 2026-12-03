@@ -41,6 +41,7 @@ var (
 	procGlobalLock                    = kernel32.NewProc("GlobalLock")
 	procGlobalUnlock                  = kernel32.NewProc("GlobalUnlock")
 	procCreateMutexW                  = kernel32.NewProc("CreateMutexW")
+	procOpenMutexW                    = kernel32.NewProc("OpenMutexW")
 	procCoInitializeEx                = ole32.NewProc("CoInitializeEx")
 	procCoCreateInstance              = ole32.NewProc("CoCreateInstance")
 	procCoTaskMemFree                 = ole32.NewProc("CoTaskMemFree")
@@ -82,14 +83,43 @@ func EnableDPIAwareness() {
 }
 
 // SingleInstance trả về false nếu đã có một bản TailDesk khác đang chạy.
+var instMutex uintptr
+
+// ReleaseInstance trả lại dấu "đang chạy" (trước khi nhường chỗ cho bản khác).
+func ReleaseInstance() {
+	if instMutex != 0 {
+		procCloseHandle.Call(instMutex)
+		instMutex = 0
+	}
+}
+
 func SingleInstance(name string) bool {
 	p, _ := syscall.UTF16PtrFromString(name)
 	h, _, err := procCreateMutexW.Call(0, 0, uintptr(unsafe.Pointer(p)))
 	if h == 0 {
+		// Không tạo/mở được vì một TailDesk quyền cao hơn (dịch vụ) đang giữ → coi như đã có bản đang chạy.
+		if errno, ok := err.(syscall.Errno); ok && errno == 5 {
+			return false
+		}
 		return true
 	}
+	instMutex = h
 	if errno, ok := err.(syscall.Errno); ok && errno == 183 { // ERROR_ALREADY_EXISTS
+		procCloseHandle.Call(h)
+		instMutex = 0
 		return false
 	}
 	return true
+}
+
+// OtherInstance: đã có một TailDesk khác đang chạy (kể cả bản chạy quyền hệ thống mà tiến trình này không mở được).
+func OtherInstance(name string) bool {
+	p, _ := syscall.UTF16PtrFromString(name)
+	h, _, err := procOpenMutexW.Call(0x00100000 /*SYNCHRONIZE*/, 0, uintptr(unsafe.Pointer(p)))
+	if h != 0 {
+		procCloseHandle.Call(h)
+		return true
+	}
+	errno, _ := err.(syscall.Errno)
+	return errno == 5 // ERROR_ACCESS_DENIED: có nhưng không được phép mở
 }

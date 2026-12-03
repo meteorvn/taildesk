@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.3.1';
+const VERSION = '1.4.0';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,10 +15,13 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: 'auto', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true, dragOut: true, lite: 'auto', autoAdapt: true,
+  autoKeyboard: 'off', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true, dragOut: true, lite: 'auto', autoAdapt: true, abr: true, direct: true,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => { api.LS.set('td.settings', settings); applyLite(); };
+// Bản 1.4.0: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
+if (!api.LS.get('td.mig140', 0)) { api.LS.set('td.mig140', 1); if (settings.autoKeyboard !== 'off') { settings.autoKeyboard = 'off'; api.LS.set('td.settings', settings); } }
+const IS_DUAL = !!new URLSearchParams(location.search).get('dual'); // cửa sổ phụ (màn hình thêm) do cửa sổ chính mở
 // Chế độ nhẹ: tắt hiệu ứng làm mờ/đổ bóng/chuyển động (tốn GPU khi chồng lên video) trên máy yếu như Chromebook ARM.
 const weakDevice = /CrOS/.test(navigator.userAgent) && /aarch64|arm/i.test(navigator.userAgent) || (navigator.hardwareConcurrency || 8) <= 4;
 const liteOn = () => settings.lite === 'on' || (settings.lite !== 'off' && weakDevice);
@@ -106,7 +109,7 @@ async function renderHome() {
         <div class="pc-icon">${PC_ICON}</div>
         <div style="min-width:0">
           <div class="hc-name"><span class="dot" data-dot></span>${esc(h.name || h.address)}</div>
-          <div class="hc-addr">${esc(h.address)}:${h.port || 41990}</div>
+          <div class="hc-addr">${esc(h.address)}:${h.port || 4199}</div>
         </div>
       </div>
       <div class="hc-meta" data-meta><span class="chip">Đang kiểm tra…</span></div>
@@ -146,7 +149,7 @@ async function probeCard(h, card) {
 
 async function hostMenu(h) {
   const act = await openSheet(`
-    <h2>${esc(h.name || h.address)}</h2><p class="sub">${esc(h.address)}:${h.port || 41990}</p>
+    <h2>${esc(h.name || h.address)}</h2><p class="sub">${esc(h.address)}:${h.port || 4199}</p>
     <div class="menu-list">
       <button data-v="edit">✏️ Sửa tên / địa chỉ</button>
       <button data-v="pair">🔑 Ghép nối lại bằng mã PIN</button>
@@ -171,7 +174,7 @@ async function editHost(h = {}) {
         <div class="hint">Trong nhà: dùng IP mạng LAN. Ở ngoài: dùng IP 100.x.x.x hoặc tên máy Tailscale (cần bật Tailscale trên thiết bị này).</div></div>
       <div class="row2">
         <div class="field"><label>Tên hiển thị (tuỳ chọn)</label><input type="text" name="name" value="${esc(h.customName ? h.name : '')}" placeholder="Tự lấy từ máy"></div>
-        <div class="field"><label>Cổng</label><input type="number" name="port" value="${h.port || 41990}" min="1" max="65535"></div>
+        <div class="field"><label>Cổng</label><input type="number" name="port" value="${h.port || 4199}" min="1" max="65535"></div>
       </div>
       <div id="formErr"></div>
       <div class="sheet-actions"><button type="button" class="btn ghost" data-cancel>Huỷ</button><button class="btn" type="submit">Lưu</button></div>
@@ -180,7 +183,7 @@ async function editHost(h = {}) {
     sh.querySelector('#hostForm').onsubmit = async e => {
       e.preventDefault();
       const f = new FormData(e.target);
-      const nh = { ...h, address: f.get('address').trim(), port: +f.get('port') || 41990 };
+      const nh = { ...h, address: f.get('address').trim(), port: +f.get('port') || 4199 };
       const nm = f.get('name').trim();
       if (nm) { nh.name = nm; nh.customName = true; } else { nh.customName = false; }
       const btn = e.target.querySelector('[type=submit]'); btn.disabled = true; btn.textContent = 'Đang kiểm tra…';
@@ -241,7 +244,7 @@ async function copyText(t) {
 }
 
 function httpsLinks(h, inf) {
-  const port = h.port || 41990, name = inf?.https?.name || '', out = [];
+  const port = h.port || 4199, name = inf?.https?.name || '', out = [];
   if (name) out.push({ url: `https://${name}:${port}/?https=1`, label: `${name}:${port}`, note: 'Qua Tailscale · không có cảnh báo' });
   if (h.address.toLowerCase() !== name.toLowerCase()) out.push({ url: `https://${api.hostPart(h.address)}:${port}/?https=1`, label: `${h.address}:${port}`, note: 'Trình duyệt cảnh báo lần đầu: chọn “Nâng cao” → “Tiếp tục truy cập”' });
   return out;
@@ -280,7 +283,8 @@ const autoKbSetting = () => settings.autoKeyboard === true ? 'auto' : settings.a
 let physicalKb = false; // đã thấy phím từ bàn phím thật trong lần mở này
 const autoKb = () => isTouch && (autoKbSetting() === 'on' || (autoKbSetting() === 'auto' && !physicalKb));
 const hostKnowsFocus = () => !!hello?.caps?.focus; // máy tính báo chính xác khi đang ở ô nhập chữ
-function sendKbdWatch() { session?.send(['kbd', { watch: autoKb() }]); }
+// Máy tính báo vị trí ô đang gõ khi cần tự hiện bàn phím, hoặc khi bàn phím ảo đang mở (để đưa khung nhìn tới chỗ đang gõ).
+function sendKbdWatch() { session?.send(['kbd', { watch: autoKb() || !!keyboard?.isOpen() }]); }
 
 // ---------- Cài bản web thành ứng dụng (PWA) ----------
 let installEvt = null;
@@ -310,7 +314,7 @@ function installSheet() {
       <li>Chọn <b>Truyền, lưu và chia sẻ</b> (Cast, save and share) → <b>Cài đặt trang dưới dạng ứng dụng</b> (Install page as app).</li>
       <li>Chrome bản cũ: chọn <b>Tạo lối tắt</b> (Create shortcut) và đánh dấu <b>Mở dưới dạng cửa sổ</b>.</li></ul>
       <h3>Cách 2 · Để Chrome tự cho cài bằng một lần bấm</h3>
-      <p>${trusted ? 'Trang này đã đủ điều kiện. Nếu nút cài chưa hoạt động, hãy tải lại trang rồi bấm lại.' : 'Chrome chỉ cho cài bằng một lần bấm khi trang chạy <b>https://</b> với chứng chỉ được tin cậy. Trên máy tính, bật “Dùng chứng chỉ HTTPS của Tailscale” trong bảng điều khiển TailDesk, rồi mở <b>https://tên-máy.ts.net:41990</b> và bấm lại nút này.'}</p>
+      <p>${trusted ? 'Trang này đã đủ điều kiện. Nếu nút cài chưa hoạt động, hãy tải lại trang rồi bấm lại.' : 'Chrome chỉ cho cài bằng một lần bấm khi trang chạy <b>https://</b> với chứng chỉ được tin cậy. Trên máy tính, bật “Dùng chứng chỉ HTTPS của Tailscale” trong bảng điều khiển TailDesk, rồi mở <b>https://tên-máy.ts.net:4199</b> và bấm lại nút này.'}</p>
       <h3>Cách 3 · Chromebook, Android</h3>
       <p>Cài ứng dụng TailDesk (file APK): đầy đủ tính năng, không cần HTTPS.</p>
     </div>
@@ -345,6 +349,8 @@ async function settingsSheet() {
     <label class="switch"><span>Kéo thả sang cửa sổ/màn hình khác<small>Đang giữ nút chuột mà kéo ra ngoài khung, con trỏ trên máy tính đi tiếp sang màn hình bên cạnh (dùng khi mở 2 cửa sổ cho 2 màn hình).</small></span><input type="checkbox" name="dragOut" ${settings.dragOut !== false ? 'checked' : ''}></label>
     <div class="field"><label>Chế độ nhẹ (máy yếu, Chromebook ARM)</label>${seg('lite', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], settings.lite)}
       <div class="hint">Tắt hiệu ứng làm mờ, đổ bóng và chuyển động để dành sức cho việc giải mã hình. Tự động: bật trên Chromebook ARM và máy ít nhân.</div></div>
+    <label class="switch"><span>Tự chỉnh bitrate theo mạng<small>Bitrate đã chọn là mức tối đa. Khi mạng nghẽn (mất gói, trễ tăng), máy tính tự hạ bitrate – kèm khung hình/giây và độ phân giải nếu cần – rồi tăng lại khi mạng thông thoáng. Nên bật khi dùng qua Internet.</small></span><input type="checkbox" name="abr" ${settings.abr !== false ? 'checked' : ''}></label>
+    <label class="switch"><span>Truyền trực tiếp khi Tailscale phải đi vòng<small>Nếu Tailscale không nối thẳng được hai máy (đi qua máy chủ trung chuyển, chậm), thử gửi hình/tiếng thẳng qua Internet. Đăng nhập và bắt tay vẫn qua Tailscale; không được thì tự quay về Tailscale.</small></span><input type="checkbox" name="direct" ${settings.direct !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Tự giảm tải khi thiết bị giải mã không kịp<small>Nếu hình giật vì thiết bị này xử lý chưa kịp, tự hạ dần độ phân giải rồi số khung hình/giây. Không áp dụng khi nghẽn ở máy tính hay mạng.</small></span><input type="checkbox" name="autoAdapt" ${settings.autoAdapt !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay một nét mờ tại đầu bút trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
@@ -401,7 +407,7 @@ function helpSheet() {
       <ul><li>Nút “Âm thanh, camera” trên thanh công cụ: chọn tiếng phát ở đâu, và máy tính dùng micro, camera của nó hay của thiết bị này.</li>
       <li>Dùng micro của thiết bị: máy tính cần cài “Micro ảo” (VB-CABLE). Dùng camera của thiết bị: máy tính cần cài “Camera ảo”, rồi chọn camera “DirectShow Softcam” trong ứng dụng.</li></ul>
       <h3>Camera, micro trên bản web</h3>
-      <ul><li>Trình duyệt chỉ cho dùng camera, micro khi trang chạy <b>https://</b>. Máy tính chạy TailDesk có sẵn bản HTTPS ở cùng địa chỉ và cổng: <b>https://địa-chỉ-máy:41990</b>.</li>
+      <ul><li>Trình duyệt chỉ cho dùng camera, micro khi trang chạy <b>https://</b>. Máy tính chạy TailDesk có sẵn bản HTTPS ở cùng địa chỉ và cổng: <b>https://địa-chỉ-máy:4199</b>.</li>
       <li>Mở bằng địa chỉ IP thì trình duyệt cảnh báo một lần. Muốn không bị cảnh báo: bật <b>HTTPS Certificates</b> trong Tailscale và bật “Dùng chứng chỉ HTTPS của Tailscale” trong TailDesk trên máy tính, rồi mở bằng tên máy (…ts.net).</li>
       <li>Ứng dụng Android và ứng dụng Windows không cần bước này.</li></ul>
       <h3>Bàn phím & chuột thật</h3>
@@ -433,7 +439,7 @@ let lastConn = { display: 'clone' }; // cách đang kết nối (để mở cử
 async function connect(h, opts = {}) {
   if (session) return;
   showView('stream');
-  setConn(`Đang kết nối tới ${h.name || h.address}…`, `${h.address}:${h.port || 41990}`);
+  setConn(`Đang kết nối tới ${h.name || h.address}…`, `${h.address}:${h.port || 4199}`);
   if (settings.autoFullscreen) enterFullscreen();
   let inf;
   try { inf = await api.info(h); }
@@ -483,11 +489,22 @@ async function connect(h, opts = {}) {
   const [clientW, clientH] = clientScreen();
   const [maxW, maxH] = display !== 'clone' ? [0, 0] : resolutionLimit(settings.resolution);
   const video = $('#video');
-  const audio = true; // luôn mở đường tiếng: đổi nơi phát giữa phiên không phải kết nối lại
+  const audio = !opts.second; // luôn mở đường tiếng (đổi nơi phát giữa phiên không phải kết nối lại); cửa sổ màn hình thêm thì không, kẻo tiếng phát hai lần
   const audioEl = $('#audio');
-  video.muted = true; audioEl.muted = settings.audioOut === 'host';
+  video.muted = true; audioEl.muted = settings.audioOut === 'host' || !!opts.second;
   lastConn = { display, monitor: opts.monitor };
-  const mySession = session = new Session(h, { ...settings, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH, tab: TAB, monitor: opts.monitor ?? settings.monitor });
+  // Tailscale tới máy này đang phải đi vòng qua máy chủ trung chuyển → thử gửi hình/tiếng thẳng qua Internet (việc bắt tay vẫn
+  // đi trong Tailscale). Lần gần đây đã thử mà không được thì bỏ qua trong 6 giờ để khỏi mất thời gian chờ.
+  const dfail = api.LS.get('td.directFail', {});
+  const tryDirect = !opts.noDirect && settings.direct !== false && !!inf.net?.direct && Date.now() - (dfail[hostKey(h)] || 0) > 6 * 3600e3;
+  const directFailed = why => {
+    dfail[hostKey(h)] = Date.now(); api.LS.set('td.directFail', dfail);
+    console.warn('TailDesk: đường trực tiếp không dùng được –', why);
+    setTimeout(() => connect(h, { ...opts, noDirect: true, display: opts.display || display }), 300);
+  };
+  if (inf.net?.path === 'ts-relay' && !tryDirect && !opts.second)
+    toast(`Tailscale tới máy này đang đi vòng qua máy chủ trung chuyển${inf.net.relay ? ' (' + inf.net.relay + ')' : ''} nên chậm hơn nối thẳng. TailDesk sẽ tự hạ bitrate cho vừa đường truyền.`, 7000);
+  const mySession = session = new Session(h, { ...settings, direct: tryDirect, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH, tab: TAB, monitor: opts.monitor ?? settings.monitor });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
   input = new InputController({
@@ -506,11 +523,11 @@ async function connect(h, opts = {}) {
   keyboard = new KeyboardController({
     ime: $('#imeInput'), keybar: $('#keybar'), row1: $('#kbRow1'), rowF: $('#kbRowF'), send: a => session?.send(a),
     shortcuts: {
-      KeyM: () => toggleToolbar(), KeyS: () => toggleStats(), KeyQ: () => endSession(), KeyF: () => toggleFullscreen(),
+      KeyM: () => toggleToolbar(), KeyS: () => toggleStats(), KeyQ: () => userExit(), KeyF: () => toggleFullscreen(),
       KeyZ: () => (input.locked ? input.unlockPointer() : input.lockPointer()),
     },
   });
-  keyboard.onVisibility = () => requestAnimationFrame(updateInset);
+  keyboard.onVisibility = () => { requestAnimationFrame(updateInset); sendKbdWatch(); };
   keyboard.hostIme = () => settings.keyMode === 'host';
   keyboard.onToggleIme = () => {
     settings.keyMode = settings.keyMode === 'host' ? 'device' : 'host'; saveSettings();
@@ -569,21 +586,32 @@ async function connect(h, opts = {}) {
 
   try {
     const res = await session.start(video, audioEl);
-    setConn(`Đang kết nối tới ${inf.name}…`, `Codec ${res.codec.toUpperCase()} · đang chờ hình đầu tiên`);
+    setConn(`Đang kết nối tới ${inf.name}…`, `Codec ${res.codec.toUpperCase()} · ${res.direct ? 'đang thử đường truyền trực tiếp' : 'đang chờ hình đầu tiên'}`);
+    const direct = tryDirect && !!res.direct; // máy tính có nhận lời thử đường trực tiếp không
+    if (direct) {
+      // Đường trực tiếp không thông sau 7 giây (bộ định tuyến hai bên không cho xuyên qua) → quay về Tailscale.
+      setTimeout(() => {
+        if (session !== mySession || mySession.closed || mySession.pc?.connectionState === 'connected') return;
+        mySession.close(''); directFailed('hết thời gian chờ');
+      }, 7000);
+      mySession.addEventListener('open', () => toast('Đang truyền trực tiếp qua Internet (không qua máy chủ trung chuyển của Tailscale).', 5000), { once: true });
+    }
     video.addEventListener('playing', () => setConn('', '', false), { once: true });
     // Chỉ xét đúng phiên này: nếu bạn đã ngắt và kết nối lại trong lúc chờ thì phiên mới không được bị đóng nhầm.
     setTimeout(() => {
       if (session !== mySession || mySession.closed || mySession.pc?.connectionState === 'connected') return;
+      if (direct) return; // đã có hẹn giờ riêng ở trên
       if (!opts.retry) { // lần đầu: thử lại một lần trước khi báo lỗi (đường truyền đôi khi cần thêm một lượt)
         mySession.close('');
         setTimeout(() => connect(h, { ...opts, retry: true, display: opts.display || (display !== 'clone' ? display : 'clone') }), 400);
         return;
       }
       mySession.close(inf.udpOk === false
-        ? 'Cổng UDP 41998 trên máy host đang bị chương trình khác giữ. Khởi động lại TailDesk trên máy đó rồi thử lại.'
-        : 'Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 41998 trên máy host.');
+        ? 'Cổng UDP 4198 trên máy host đang bị chương trình khác giữ. Khởi động lại TailDesk trên máy đó rồi thử lại.'
+        : 'Không thiết lập được kết nối trực tiếp. Kiểm tra tường lửa/cổng UDP 4198 trên máy host.');
     }, 15000);
   } catch (e) {
+    if (tryDirect && session === mySession) { mySession.close(''); return directFailed(e.message); }
     endSession(e.status === 415 ? 'Thiết bị này và máy tính không có codec chung. Thử chọn H.264 trong Cài đặt.' : e.message);
   }
 }
@@ -601,18 +629,49 @@ async function openSecondScreen({ host = curHost, display = lastConn.display } =
     if (window.getScreenDetails) {
       const d = await window.getScreenDetails();
       const other = d.screens.find(s => s !== d.currentScreen);
-      if (other) feat = `popup=yes,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
+      if (other) feat = `popup=yes,fullscreen=yes,left=${other.availLeft},top=${other.availTop},width=${other.availWidth},height=${other.availHeight}`;
     }
   } catch {}
   const w = window.open(url, '_blank', feat);
   if (!w) toast('Trình duyệt chặn cửa sổ mới. Cho phép cửa sổ bật lên (pop-up) cho trang này rồi bấm “Màn hình 2” trên thanh công cụ.', 7000);
-  else toast('Đã mở cửa sổ thứ hai. Kéo nó sang màn hình còn lại rồi bấm toàn màn hình (F11).', 5000);
+  else toast('Đã mở cửa sổ màn hình mới. Bấm vào cửa sổ đó một lần để nó tự chuyển sang toàn màn hình.', 5000);
+}
+
+// Thêm một màn hình: máy tính tạo thêm một màn hình ảo (chế độ mở rộng) và cửa sổ mới hiện màn hình đó, đặt sẵn lên
+// màn hình thứ hai của thiết bị nếu có. Máy tính chưa cài màn hình ảo thì cửa sổ mới xem màn hình có sẵn kế tiếp.
+async function addScreen() {
+  if (!session || !curHost) return;
+  if (!curInfo?.virtualDisplay) {
+    toast('Máy tính chưa cài “Màn hình ảo” nên cửa sổ mới sẽ xem màn hình có sẵn kế tiếp. Chạy lại bộ cài TailDesk và chọn mục “Màn hình ảo” để thêm được màn hình mới.', 6000);
+    return openSecondScreen({ display: 'clone' });
+  }
+  const max = hello?.vdMax || curInfo?.vdMax || 1, used = Math.max(hello?.vdCount || 0, peersOf(curHost).filter(p => p.virtual).length + (hello?.virtual ? 1 : 0));
+  if (used >= max) return toast(`Máy tính này nên dùng tối đa ${max} màn hình ảo cùng lúc (tính theo card đồ hoạ). Thu hồi bớt một màn hình trước khi thêm.`, 6000);
+  await openSecondScreen({ display: 'extend' });
+  setTimeout(() => session?.send(['hi']), 4000); // cập nhật số màn hình ảo đang dùng
+}
+// Thu hồi màn hình ảo thêm gần nhất (cửa sổ của nó tự đóng, máy tính gỡ màn hình ảo đó).
+function revokeScreen() {
+  const extra = peersOf(curHost).filter(p => p.dual).sort((a, b) => b.since - a.since);
+  if (!extra.length) return;
+  bc?.postMessage({ t: 'close', tab: extra[0].tab });
+  toast('Đã thu hồi màn hình thêm gần nhất', 2500);
+  setTimeout(() => session?.send(['hi']), 2500);
 }
 
 function onHello(h) {
   hello = h;
   input.setMonitor(h.monitors?.[h.current]);
   input.hostTouch = !!h.touch;
+  input.rel1 = !!h.caps?.rel1;
+  input.sendFast = h.caps?.fast ? a => session?.sendFast(a) : null;
+  session.hostAbr = !!h.caps?.abr;
+  announce(); updateScreenButtons();
+  // Máy tính chạy quyền thường: báo một lần mỗi ngày vì sẽ không điều khiển được cửa sổ quyền quản trị, UAC, màn hình khoá.
+  if (h.priv === 'user' && Date.now() - api.LS.get('td.privWarn', 0) > 864e5) {
+    api.LS.set('td.privWarn', Date.now());
+    toast('TailDesk trên máy tính đang chạy quyền thường: chuột/phím sẽ không tác dụng trên cửa sổ quyền quản trị, hộp thoại xin quyền và màn hình khoá. Chạy lại bộ cài trên máy tính và chọn “Dịch vụ TailDesk”.', 9000);
+  }
   sendKbdWatch();
   updateZoomMode();
   const g = $('#monGroup');
@@ -662,6 +721,10 @@ function autoAdapt() {
   toast(`Thiết bị này giải mã chưa kịp, đã tự giảm xuống ${what} để hình mượt. (Tắt trong Cài đặt nếu không muốn)`, 5000);
 }
 
+const PATHS = {
+  lan: () => 'LAN', ts: () => 'Tailscale', 'ts-direct': () => 'Tailscale (nối thẳng)',
+  'ts-relay': h => `Tailscale qua máy chủ trung chuyển${h.relay ? ' ' + h.relay : ''} (chậm)`, direct: () => 'trực tiếp qua Internet',
+};
 function renderStats() {
   const box = $('#statsBox');
   box.classList.toggle('hidden', !settings.showStats);
@@ -670,8 +733,8 @@ function renderStats() {
   const f = (v, d = 0) => v == null || isNaN(v) ? '–' : (+v).toFixed(d);
   box.textContent = [
     `${(c.codec || '').toUpperCase()} ${c.w || '?'}×${c.h || '?'} · ${f(c.fps)} fps`,
-    `Bitrate ${f((c.kbps || 0) / 1000, 1)} Mbps · mất gói ${f(c.loss, 1)}%`,
-    `Mạng ${c.net || '?'} · RTT ${f(c.rttMs, 1)} ms`,
+    `Bitrate ${f((c.kbps || 0) / 1000, 1)} Mbps · mất gói ${f(c.loss, 1)}%` + (hello?.abr ? ` · tự chỉnh ${f((hello.nowKbps || 0) / 1000, 1)}/${f((hello.kbps || 0) / 1000, 0)} Mbps` : ''),
+    `Mạng ${PATHS[hello?.path]?.(hello) || c.net || '?'} · RTT ${f(c.rttMs, 1)} ms`,
     `Giải mã ${f(c.decodeMs, 1)} ms${c.hw ? ' (phần cứng)' : c.hw === false ? ' (phần mềm)' : ''} · đệm ${f(c.jitterMs, 1)} ms`,
     `Độ trễ ước tính ≈ ${f(c.latencyMs)} ms`,
     `Host: ${hs.encoder || hello?.encoder || '?'} · ${f(hs.fps)} fps`,
@@ -679,6 +742,46 @@ function renderStats() {
   ].join('\n');
 }
 function toggleStats() { settings.showStats = !settings.showStats; saveSettings(); $('#tbStats').classList.toggle('on', settings.showStats); renderStats(); }
+
+// ---------- Các cửa sổ TailDesk khác của thiết bị này (mỗi cửa sổ một màn hình) ----------
+const hostKey = h => h ? `${h.address}:${h.port || 4199}` : '';
+const bc = 'BroadcastChannel' in window ? new BroadcastChannel('taildesk') : null;
+const peers = new Map(); // mã cửa sổ → {host, virtual, dual, at, since}
+function announce() {
+  if (!bc || !session || !curHost) return;
+  bc.postMessage({ t: 'here', tab: TAB, host: hostKey(curHost), virtual: !!hello?.virtual, dual: IS_DUAL, since: session.since ||= Date.now() });
+}
+setInterval(() => { announce(); for (const [k, v] of peers) if (Date.now() - v.at > 5000) { peers.delete(k); updateScreenButtons(); } }, 1500);
+const peersOf = h => [...peers.entries()].filter(([, v]) => v.host === hostKey(h)).map(([tab, v]) => ({ tab, ...v }));
+if (bc) bc.onmessage = e => {
+  const m = e.data || {};
+  if (m.t === 'here' && m.tab !== TAB) { const isNew = !peers.has(m.tab); peers.set(m.tab, { ...m, at: Date.now() }); if (isNew) updateScreenButtons(); }
+  else if (m.t === 'gone') { peers.delete(m.tab); updateScreenButtons(); }
+  else if (m.t === 'close' && session && (m.tab ? m.tab === TAB : m.host === hostKey(curHost) && m.from !== TAB)) {
+    endSession();
+    if (IS_DUAL) window.close();
+  }
+};
+// Nút "Thêm màn hình" / "Thu hồi màn hình" trên thanh công cụ.
+function updateScreenButtons() {
+  const extra = peersOf(curHost).filter(p => p.dual);
+  $('#tbDualOff')?.classList.toggle('hidden', !session || IS_DUAL || !extra.length);
+  const b = $('#tbDual');
+  if (b) { b.classList.toggle('hidden', IS_DUAL || !canOpenWindow()); b.querySelector('span').textContent = extra.length ? `Thêm màn hình (${extra.length + 1})` : 'Thêm màn hình'; }
+}
+// Người dùng bấm Ngắt: nếu còn cửa sổ khác đang điều khiển cùng máy đó thì hỏi có ngắt tất cả không.
+async function userExit() {
+  const others = session ? peersOf(curHost) : [];
+  if (!others.length) return endSession();
+  const host = hostKey(curHost);
+  const v = await openSheet(`<h2>Ngắt kết nối</h2><p class="sub">Thiết bị này còn ${others.length} cửa sổ khác đang điều khiển ${esc(curInfo?.name || curHost?.name || 'máy này')}.</p>
+    <div class="sheet-actions" style="flex-wrap:wrap"><button class="btn ghost" data-v="">Huỷ</button><button class="btn ghost" data-v="one">Chỉ cửa sổ này</button><button class="btn danger" data-v="all">Ngắt tất cả</button></div>`,
+  (sh, close) => sh.querySelectorAll('[data-v]').forEach(b => b.onclick = () => close(b.dataset.v)));
+  if (!v) return;
+  if (v === 'all') bc?.postMessage({ t: 'close', host, from: TAB });
+  endSession();
+  if (IS_DUAL) window.close();
+}
 
 function endSession(reason) {
   if (endSession.busy) return;
@@ -688,6 +791,7 @@ function endSession(reason) {
 function doEndSession(reason) {
   if (sheetClose) closeSheet(null);
   if (session && !session.closed) session.close(reason);
+  if (session) bc?.postMessage({ t: 'gone', tab: TAB });
   session = null;
   input?.detach(); keyboard?.detach(); keyboard?.hideSoft();
   pads?.stop(); pads = null;
@@ -781,7 +885,7 @@ $('#toolHandle').addEventListener('click', () => toggleToolbar(true));
 $('#toolbar').addEventListener('pointerdown', () => { clearTimeout(tbTimer); tbTimer = setTimeout(() => toggleToolbar(false), 6000); });
 $('#stage').addEventListener('pointerdown', () => { if (!$('#toolbar').classList.contains('hidden')) toggleToolbar(false); }, true);
 
-$('#tbExit').onclick = () => endSession();
+$('#tbExit').onclick = () => userExit();
 $('#tbStats').onclick = () => toggleStats();
 $('#tbFull').onclick = () => toggleFullscreen();
 $('#tbKeyboard').onclick = () => { toggleToolbar(false); keyboard?.toggleSoft(); };
@@ -941,7 +1045,8 @@ function onMediaInfo(m) {
   else if (m.display) toast(m.display.startsWith('ok:') ? `➕ Đã thêm màn hình phụ ${m.display.slice(3)}. Kéo cửa sổ trên máy tính sang màn hình này để dùng.` : 'Không thêm được màn hình phụ, đang xem màn hình có sẵn. ' + m.display, 6000);
 }
 $('#tbMedia').onclick = () => mediaSheet();
-$('#tbDual').onclick = () => { toggleToolbar(false); openSecondScreen(); };
+$('#tbDual').onclick = () => { toggleToolbar(false); addScreen(); };
+$('#tbDualOff').onclick = () => { toggleToolbar(false); revokeScreen(); };
 $('#tbClip').onclick = () => clipSheet();
 $('#btnCancelConn').onclick = () => endSession();
 
@@ -1075,12 +1180,16 @@ $('#tbStats').classList.toggle('on', settings.showStats);
     try {
       const h = (await api.listHosts()).find(x => x.id === hid);
       if (h) connect(h, { display: disp, monitor: mon >= 0 ? mon : undefined, second: true });
+      // Cửa sổ màn hình thêm: tự vào toàn màn hình ở lần bấm/gõ phím đầu tiên (trình duyệt chỉ cho phép khi có thao tác của người dùng).
+      const goFull = () => { if (!document.fullscreenElement) enterFullscreen(); };
+      goFull();
+      for (const ev of ['pointerdown', 'keydown']) window.addEventListener(ev, goFull, { once: true, capture: true });
     } catch {}
   }
   if (q.get('add')) {
     const [addr, port] = q.get('add').split(/:(?=\d+$)/);
     history.replaceState(null, '', location.pathname);
-    editHost({ address: addr, port: +port || 41990, name: q.get('name') || '' });
+    editHost({ address: addr, port: +port || 4199, name: q.get('name') || '' });
   }
   if ('serviceWorker' in navigator && isSecureContext && !api.env.native) navigator.serviceWorker.register('sw.js').catch(() => {});
   setupInstall();

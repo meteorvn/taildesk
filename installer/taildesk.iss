@@ -5,7 +5,7 @@
 ; =====================================================================
 
 #define AppName      "TailDesk"
-#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.3.1" : GetEnv("TAILDESK_VERSION")
+#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.4.0" : GetEnv("TAILDESK_VERSION")
 #define AppPublisher "TailDesk"
 #define AppExe       "taildesk.exe"
 #define TaskName     "TailDesk Host"
@@ -60,6 +60,8 @@ Name: "en"; MessagesFile: "compiler:Default.isl"
 
 [CustomMessages]
 TaskAutostart=Tự chạy TailDesk khi đăng nhập Windows (khuyên dùng)
+TaskService=Dịch vụ TailDesk: thấy và điều khiển được cả màn hình khoá, hộp thoại xin quyền (UAC) và cửa sổ quyền quản trị
+StepService=Đang cài dịch vụ TailDesk…
 TaskTailscale=Tải và cài Tailscale (để kết nối khi ở ngoài mạng nhà/công ty)
 TaskDesktop=Tạo biểu tượng ngoài màn hình Desktop
 TaskDesktopClient=Tạo biểu tượng "Kết nối tới máy khác" ngoài Desktop
@@ -86,6 +88,7 @@ TailscaleNote=Tailscale vẫn được giữ lại. Nếu muốn gỡ, vào Sett
 
 [Tasks]
 Name: "autostart"; Description: "{cm:TaskAutostart}"; GroupDescription: "{cm:GroupOptions}"
+Name: "service"; Description: "{cm:TaskService}"; GroupDescription: "{cm:GroupOptions}"
 Name: "tailscale"; Description: "{cm:TaskTailscale}"; GroupDescription: "{cm:GroupOptions}"; Check: not TailscaleInstalled
 Name: "desktopicon"; Description: "{cm:TaskDesktop}"; GroupDescription: "{cm:GroupOptions}"; Flags: unchecked
 Name: "desktopclient"; Description: "{cm:TaskDesktopClient}"; GroupDescription: "{cm:GroupOptions}"; Flags: unchecked
@@ -123,10 +126,12 @@ Filename: "{app}\{#AppExe}"; Parameters: "--open"; Description: "{cm:RunApp}"; F
 Filename: "{autopf}\Tailscale\tailscale-ipn.exe"; Description: "{cm:RunTailscale}"; Flags: postinstall nowait skipifsilent unchecked runasoriginaluser skipifdoesntexist; Check: not TailscaleRunning
 
 [UninstallRun]
+Filename: "{app}\{#AppExe}"; Parameters: "-remove-service"; Flags: runhidden; RunOnceId: "DelService"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#AppExe}"; Flags: runhidden; RunOnceId: "KillApp"
 Filename: "{sys}\regsvr32.exe"; Parameters: "/u /s ""{app}\softcam.dll"""; Flags: runhidden; RunOnceId: "UnregCam"
 Filename: "{sys}\schtasks.exe"; Parameters: "/Delete /TN ""{#TaskName}"" /F"; Flags: runhidden; RunOnceId: "DelTask"
 Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FwRule}"""; Flags: runhidden; RunOnceId: "DelFw"
+Filename: "{sys}\netsh.exe"; Parameters: "advfirewall firewall delete rule name=""{#FwRule} Direct"""; Flags: runhidden; RunOnceId: "DelFwDirect"
 
 [UninstallDelete]
 Type: filesandordirs; Name: "{app}\ffmpeg"
@@ -221,6 +226,9 @@ end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
 begin
+  // Dừng dịch vụ trước (nếu có), kẻo nó chạy lại TailDesk ngay sau khi bị tắt và giữ file trong lúc chép bản mới.
+  RunHidden(ExpandConstant('{sys}\sc.exe'), 'stop TailDeskService');
+  Sleep(1500);
   RunHidden(ExpandConstant('{sys}\taskkill.exe'), '/F /IM {#AppExe}');
   Sleep(600);
   FreeLockedFile('softcam.dll');
@@ -388,8 +396,12 @@ begin
   Netsh := ExpandConstant('{sys}\netsh.exe');
   App := ExpandConstant('{app}\{#AppExe}');
   RunHidden(Netsh, 'advfirewall firewall delete rule name="{#FwRule}"');
-  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=TCP localport=41990 remoteip={#FwRemote} profile=any enable=yes');
-  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=UDP localport=41998 remoteip={#FwRemote} profile=any enable=yes');
+  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=TCP localport=4199 remoteip={#FwRemote} profile=any enable=yes');
+  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule}" dir=in action=allow program="' + App + '" protocol=UDP localport=4198 remoteip={#FwRemote} profile=any enable=yes');
+  // Đường truyền trực tiếp qua Internet (khi Tailscale phải đi vòng): chỉ UDP của TailDesk, nơi mọi gói đều phải qua bước
+  // xác thực và mã hoá của phiên đã bắt tay trong Tailscale. Cổng web/điều khiển (TCP 4199) vẫn chỉ mở cho LAN và Tailscale.
+  RunHidden(Netsh, 'advfirewall firewall delete rule name="{#FwRule} Direct"');
+  RunHidden(Netsh, 'advfirewall firewall add rule name="{#FwRule} Direct" dir=in action=allow program="' + App + '" protocol=UDP profile=any enable=yes');
 end;
 
 procedure SetupAutostart;
@@ -402,9 +414,25 @@ begin
   begin
     WizardForm.StatusLabel.Caption := CustomMessage('StepTask');
     // Chạy với quyền cao nhất để điều khiển được cả cửa sổ cần quyền Admin (Task Manager, bộ cài…).
-    RunHidden(Schtasks, '/Create /TN "{#TaskName}" /TR "\"' + ExpandConstant('{app}\{#AppExe}') + '\"" /SC ONLOGON /RU "' +
+    RunHidden(Schtasks, '/Create /TN "{#TaskName}" /TR "\"' + ExpandConstant('{app}\{#AppExe}') + '\" -autostart" /SC ONLOGON /RU "' +
       GetUserNameString + '" /IT /RL HIGHEST /F');
   end;
+end;
+
+// Dịch vụ TailDesk: chạy TailDesk bằng quyền hệ thống trong phiên người dùng (màn hình khoá, UAC, cửa sổ quyền quản trị).
+// Bỏ chọn thì gỡ dịch vụ, TailDesk chạy như trước.
+procedure SetupService;
+var
+  App: String;
+begin
+  App := ExpandConstant('{app}\{#AppExe}');
+  if WizardIsTaskSelected('service') then
+  begin
+    WizardForm.StatusLabel.Caption := CustomMessage('StepService');
+    RunHidden(App, '-install-service');
+  end
+  else
+    RunHidden(App, '-remove-service');
 end;
 
 procedure CurStepChanged(CurStep: TSetupStep);
@@ -416,6 +444,7 @@ begin
     InstallExtras;
     SetupFirewall;
     SetupAutostart;
+    SetupService;
   end;
 end;
 

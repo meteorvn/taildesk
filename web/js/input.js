@@ -111,12 +111,30 @@ export class InputController {
 
   // Bàn phím ảo mở/đóng: đẩy khung hình để chỗ đang gõ (hoặc con trỏ) nằm trên bàn phím.
   setBottomInset(px) {
+    const was = this.bottomInset;
     this.bottomInset = Math.max(0, px | 0);
     if (this.bottomInset > 0) {
-      const p = this.typingPoint();
-      this.followCursor(p.x, p.y, 90);
+      if (was <= 0) { // bàn phím vừa mở: nhớ khung nhìn hiện tại để trả lại khi đóng
+        this._viewBeforeKb = { zoom: this.zoom, tx: this.tx, ty: this.ty };
+        this._kbOpenAt = now();
+      }
+      // Trong lúc bàn phím đang trượt lên (và ngay sau đó), đưa chỗ đang gõ vào giữa phần màn hình còn thấy;
+      // sau đó chỉ trượt theo khi con trỏ nhập sắp ra khỏi vùng nhìn.
+      if (now() - this._kbOpenAt < 900) this.centerTyping(); else { const p = this.typingPoint(); this.followCursor(p.x, p.y, 90); }
+    } else if (was > 0 && this._viewBeforeKb) { // bàn phím đóng: về lại đúng khung nhìn trước khi mở
+      Object.assign(this, this._viewBeforeKb);
+      this._viewBeforeKb = null;
     }
     this.applyView();
+  }
+  // Đưa chỗ đang gõ vào giữa phần màn hình không bị bàn phím che.
+  centerTyping() {
+    const p = this.typingPoint(), lr = this.localRect();
+    const W = this.stage.clientWidth, H = this.stage.clientHeight - this.bottomInset;
+    const px = (lr.left + p.x * lr.width) * this.zoom + this.tx, py = (lr.top + p.y * lr.height) * this.zoom + this.ty;
+    if (this.zoom > 1) this.tx += W / 2 - px;
+    this.ty += H / 2 - py;
+    this.applyView(); // applyView giữ khung hình trong giới hạn cho phép
   }
   // Chỗ đang gõ: con trỏ nhập (hoặc ô nhập) do máy tính báo; không rõ thì lấy vị trí con trỏ chuột.
   typingPoint() {
@@ -127,8 +145,13 @@ export class InputController {
     const nx = x / this.mon.w, ny = (y + (h || 16)) / this.mon.h;
     // Toạ độ nằm ngoài màn hình đang xem là báo sai: coi như không rõ vị trí (bám theo chuột), không bám vào mép màn hình.
     const bad = !(nx >= 0 && nx <= 1 && ny >= 0 && ny <= 1.02);
+    const first = !this.caret.active || this.caret.noPos;
     this.caret = { active, noPos: !!noPos || bad, x: clamp(nx, 0, 1), y: clamp(ny, 0, 1) };
-    if (active && this.bottomInset > 0) { const p = this.typingPoint(); this.followCursor(p.x, p.y, 90); }
+    if (active && this.bottomInset > 0) {
+      // Máy tính vừa báo vị trí ô nhập ngay sau khi bàn phím mở → canh giữa theo vị trí đó; về sau chỉ trượt theo khi cần.
+      if (first && !this.caret.noPos && now() - (this._kbOpenAt || 0) < 1500) this.centerTyping();
+      else { const p = this.typingPoint(); this.followCursor(p.x, p.y, 90); }
+    }
   }
 
   // Khi phóng to, tự trượt khung nhìn để con trỏ luôn nằm trong màn hình.
@@ -173,10 +196,11 @@ export class InputController {
     if (!s || s.css) this.stage.style.cursor = s?.css || 'default';
     else this.stage.style.cursor = `url("${s.png}") ${s.hx} ${s.hy}, default`;
   }
+  predictRel() { return this.locked && this.rel1 && this.lastInputType === 'mouse' && this.host.visible; }
   renderCursor() {
     const overlay = (this.lastInputType !== 'mouse' || this.locked) && !this.settings.drawCursor;
     if (!overlay || !this.host.visible) { this.cursorEl.style.display = 'none'; return; }
-    const useLocalPred = this.lastInputType === 'touch' && this.mode === 'touchpad';
+    const useLocalPred = (this.lastInputType === 'touch' && this.mode === 'touchpad') || (this.predictRel() && now() - this.pred.t < 250);
     const p = useLocalPred ? this.pred : this.host;
     const lr = this.localRect();
     const s = this.shape();
@@ -211,6 +235,14 @@ export class InputController {
   moveAbs(x, y) { this.pendingMove = [x, y]; this.schedule(); }
   moveRel(dx, dy) {
     if (this.edgeEscape(dx, dy)) return;
+    // Chuột đang khoá và con trỏ máy tính đang hiện: máy tính di con trỏ đúng 1:1 theo độ dời này (không tăng tốc), nên vẽ
+    // trước con trỏ tại chỗ ngay lập tức thay vì chờ vị trí từ máy tính gửi về (trễ cả một vòng mạng).
+    if (this.predictRel()) {
+      if (now() - this.pred.t > 250) { this.pred.x = clamp(this.host.x, 0, 1); this.pred.y = clamp(this.host.y, 0, 1); } // bắt đầu từ vị trí thật
+      this.pred.x = clamp(this.pred.x + dx / this.mon.w, 0, 1); this.pred.y = clamp(this.pred.y + dy / this.mon.h, 0, 1);
+      this.pred.t = now();
+      this.renderCursor();
+    }
     this.pendingRel[0] += dx; this.pendingRel[1] += dy; this.schedule();
   }
   // Đang khoá chuột mà con trỏ máy tính đã ở sát mép và vẫn bị đẩy ra ngoài một đoạn → thả chuột để sang cửa sổ/màn hình khác.
@@ -230,14 +262,34 @@ export class InputController {
     if (wait <= 0) this.flush();
     else if (!this._ft) this._ft = setTimeout(() => this.flush(), wait);
   }
-  flush() {
+  // Lệnh di chuột đi trên kênh nhanh (không gửi lại gói mất) nếu máy tính hỗ trợ. reliable = true: đi kênh chắc chắn
+  // (dùng ngay trước khi bấm nút, để vị trí bấm không bao giờ sai).
+  flush(reliable) {
     clearTimeout(this._ft); this._ft = 0;
+    const fast = !reliable && this.sendFast;
+    const tx = fast || this.send;
     const m = this.pendingMove, r = this.pendingRel;
-    if (m) { this.send(['m', +m[0].toFixed(5), +m[1].toFixed(5)]); this.pendingMove = null; this._lastFlush = now(); }
+    if (m) {
+      this.moveSeq = (this.moveSeq || 0) + 1;
+      tx(['m', +m[0].toFixed(5), +m[1].toFixed(5), this.moveSeq]);
+      this.pendingMove = null; this._lastFlush = now();
+      this._lastAbs = fast ? m : null; // còn "chưa chắc tới nơi" nếu vừa đi kênh nhanh
+      // Chuột dừng lại: gửi lại vị trí cuối trên kênh chắc chắn, phòng khi gói cuối trên kênh nhanh bị mất.
+      clearTimeout(this._settleT);
+      if (fast) this._settleT = setTimeout(() => this.settle(), 60);
+    } else if (reliable) this.settle();
     const dx = Math.trunc(r[0]), dy = Math.trunc(r[1]);
-    if (dx || dy) { r[0] -= dx; r[1] -= dy; this.send(['r', dx, dy]); this._lastFlush = now(); }
+    if (dx || dy) { r[0] -= dx; r[1] -= dy; tx(['r', dx, dy]); this._lastFlush = now(); }
   }
-  button(b, down) { this.flush(); this.send(['b', b, down ? 1 : 0]); }
+  settle() {
+    clearTimeout(this._settleT);
+    const m = this._lastAbs;
+    if (!m) return;
+    this._lastAbs = null;
+    this.moveSeq = (this.moveSeq || 0) + 1;
+    this.send(['m', +m[0].toFixed(5), +m[1].toFixed(5), this.moveSeq]);
+  }
+  button(b, down) { this.flush(true); this.send(['b', b, down ? 1 : 0]); }
   click(b = 0) { this.button(b, true); setTimeout(() => this.button(b, false), 30); }
 
   // ---------- Gắn sự kiện ----------
@@ -326,7 +378,7 @@ export class InputController {
     const k = e.deltaMode === 1 ? 40 : e.deltaMode === 2 ? 120 : 1.2;
     this.wheelAcc.x += e.deltaX * k; this.wheelAcc.y += e.deltaY * k;
     const ix = Math.trunc(this.wheelAcc.x), iy = Math.trunc(this.wheelAcc.y);
-    if (ix || iy) { this.wheelAcc.x -= ix; this.wheelAcc.y -= iy; this.flush(); this.send(['w', ix, iy]); }
+    if (ix || iy) { this.wheelAcc.x -= ix; this.wheelAcc.y -= iy; this.flush(true); this.send(['w', ix, iy]); }
   }
 
   // ---------- Bút stylus ----------

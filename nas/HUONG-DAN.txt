@@ -39,12 +39,12 @@ CAMERA, MICRO TRÊN BẢN WEB
 Trình duyệt chỉ cho trang web dùng camera, micro khi địa chỉ bắt đầu bằng https://. Trang trên NAS
 chạy http://, nên khi chọn micro hoặc camera của thiết bị trong menu "Âm thanh, camera", trang sẽ
 hiện hướng dẫn. Có 3 cách:
-1. Mở bản HTTPS do chính máy tính phục vụ (TailDesk trên máy tính từ bản 1.2.4, cùng cổng 41990):
-     https://<địa-chỉ-máy-tính>:41990
+1. Mở bản HTTPS do chính máy tính phục vụ (TailDesk trên máy tính từ bản 1.2.4, cùng cổng 4199):
+     https://<địa-chỉ-máy-tính>:4199
    Mở bằng địa chỉ IP thì trình duyệt cảnh báo lần đầu: chọn Nâng cao → Tiếp tục truy cập.
    Muốn không bị cảnh báo: bật HTTPS Certificates trong trang quản trị Tailscale (mục DNS), bật
    "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển TailDesk trên máy tính, rồi mở
-     https://<tên-máy>.<tailnet>.ts.net:41990
+     https://<tên-máy>.<tailnet>.ts.net:4199
 2. Giữ trang trên NAS và cho phép riêng trong Chrome: mở
      chrome://flags/#unsafely-treat-insecure-origin-as-secure
    dán http://<IP-NAS>:8080 vào ô, chọn Enabled, bấm Relaunch.

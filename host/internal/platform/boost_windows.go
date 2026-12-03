@@ -10,16 +10,16 @@ import (
 )
 
 var (
-	advapi32Boost                  = syscall.NewLazyDLL("advapi32.dll")
-	winmm                          = syscall.NewLazyDLL("winmm.dll")
-	procTimeBeginPeriod            = winmm.NewProc("timeBeginPeriod")
-	procSetPriorityClass           = kernel32.NewProc("SetPriorityClass")
-	procGetCurrentProcess          = kernel32.NewProc("GetCurrentProcess")
-	procSetProcessInformation      = kernel32.NewProc("SetProcessInformation")
-	procOpenProcessToken           = advapi32Boost.NewProc("OpenProcessToken")
-	procLookupPrivilegeValueW      = advapi32Boost.NewProc("LookupPrivilegeValueW")
-	procAdjustTokenPrivileges      = advapi32Boost.NewProc("AdjustTokenPrivileges")
-	procD3DKMTSetSchedulingClass   = gdi32.NewProc("D3DKMTSetProcessSchedulingPriorityClass")
+	advapi32Boost                = syscall.NewLazyDLL("advapi32.dll")
+	winmm                        = syscall.NewLazyDLL("winmm.dll")
+	procTimeBeginPeriod          = winmm.NewProc("timeBeginPeriod")
+	procSetPriorityClass         = kernel32.NewProc("SetPriorityClass")
+	procGetCurrentProcess        = kernel32.NewProc("GetCurrentProcess")
+	procSetProcessInformation    = kernel32.NewProc("SetProcessInformation")
+	procOpenProcessToken         = advapi32Boost.NewProc("OpenProcessToken")
+	procLookupPrivilegeValueW    = advapi32Boost.NewProc("LookupPrivilegeValueW")
+	procAdjustTokenPrivileges    = advapi32Boost.NewProc("AdjustTokenPrivileges")
+	procD3DKMTSetSchedulingClass = gdi32.NewProc("D3DKMTSetProcessSchedulingPriorityClass")
 )
 
 const (

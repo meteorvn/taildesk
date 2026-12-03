@@ -4,6 +4,7 @@ package platform
 
 import (
 	"fmt"
+	"sync/atomic"
 	"syscall"
 	"unsafe"
 )
@@ -45,6 +46,12 @@ func ListMonitors() ([]Monitor, error) {
 	defer comRelease(factory)
 
 	var out []Monitor
+	bestVendor, bestMB := "", 0
+	defer func() {
+		if bestVendor != "" {
+			gpuBest.Store(gpuInfo{bestVendor, bestMB})
+		}
+	}()
 	for ai := 0; ai < 16; ai++ {
 		var adapter uintptr
 		if int32(comCall(factory, 12, uintptr(ai), uintptr(unsafe.Pointer(&adapter)))) < 0 || adapter == 0 {
@@ -53,6 +60,9 @@ func ListMonitors() ([]Monitor, error) {
 		var ad dxgiAdapterDesc1
 		comCall(adapter, 10, uintptr(unsafe.Pointer(&ad)))
 		gpuName := syscall.UTF16ToString(ad.Description[:])
+		if v, mb := vendorName(ad.VendorID), int(uint64(ad.DedicatedVideoMemory)>>20); v != "other" && (mb > bestMB || bestVendor == "") {
+			bestVendor, bestMB = v, mb
+		}
 		for oi := 0; oi < 16; oi++ {
 			var output uintptr
 			if int32(comCall(adapter, 7, uintptr(oi), uintptr(unsafe.Pointer(&output)))) < 0 || output == 0 {
@@ -85,6 +95,21 @@ func ListMonitors() ([]Monitor, error) {
 		return nil, fmt.Errorf("không tìm thấy màn hình nào")
 	}
 	return out, nil
+}
+
+type gpuInfo struct {
+	vendor string
+	mb     int
+}
+
+var gpuBest atomic.Value
+
+// GPUInfo: hãng và bộ nhớ riêng (MB) của card đồ hoạ mạnh nhất trên máy (đọc ở lần liệt kê màn hình gần nhất).
+func GPUInfo() (vendor string, memMB int) {
+	if g, ok := gpuBest.Load().(gpuInfo); ok {
+		return g.vendor, g.mb
+	}
+	return "", 0
 }
 
 func vendorName(id uint32) string {

@@ -41,14 +41,18 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Chống xé/vỡ hình khi mạng yếu**: bộ đệm mã hoá lớn hơn và bộ đệm hiển thị khoảng 80 ms. Tự bật khi bitrate ≤ 10 Mbps.
 - **Tay cầm chơi game**: tay cầm nối với điện thoại/máy tính bảng thành tay cầm Xbox 360 trên máy tính (driver ViGEmBus), có rung.
 - **Âm thanh phát ở**: thiết bị, máy tính hoặc cả hai.
-- **Bản web chạy được cả HTTP lẫn HTTPS trên cùng cổng 41990**: trình duyệt chỉ cho dùng camera, micro, clipboard trên trang https. Mở `https://<địa-chỉ-máy>:41990` (chứng chỉ tự ký, trình duyệt cảnh báo một lần), hoặc bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển để mở bằng tên máy `…ts.net` mà không bị cảnh báo.
+- **Bản web chạy được cả HTTP lẫn HTTPS trên cùng cổng 4199**: trình duyệt chỉ cho dùng camera, micro, clipboard trên trang https. Mở `https://<địa-chỉ-máy>:4199` (chứng chỉ tự ký, trình duyệt cảnh báo một lần), hoặc bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển để mở bằng tên máy `…ts.net` mà không bị cảnh báo.
 - **Menu “Âm thanh, camera”**: chọn ngay trong phiên việc tiếng phát ở thiết bị, ở máy tính hay cả hai; máy tính dùng micro, camera của nó hay của thiết bị. Khi dùng micro của thiết bị, TailDesk tạm đặt micro ảo làm micro mặc định của Windows và trả lại khi tắt. Menu hiện trạng thái do máy tính báo về (đang nhận hình/tiếng, hay thiếu thành phần nào).
 - **Camera ít trễ**: chọn mức hình gửi đi (360p/540p/720p); máy tính chỉ đưa khung hình mới nhất vào camera ảo nên không dồn trễ.
 - **Bút**: gửi từng điểm ngay khi phần cứng báo (`pointerrawupdate`) và vẽ “vệt bút tức thời” tại chỗ trong lúc chờ nét thật.
 - **Cài bản web thành ứng dụng**: nút “Cài ứng dụng” ở trang chính. **Cài micro ảo** ngay từ bảng điều khiển trên máy tính.
 - **Camera và micro của thiết bị thành camera/micro ảo trên máy tính**: camera hiện tên "DirectShow Softcam" (Zoom, Meet, Discord, OBS). Micro phát vào VB-CABLE, trong ứng dụng chọn micro "CABLE Output".
+- **Dịch vụ TailDesk** (mục trong bộ cài, từ 1.4.0): TailDesk chạy bằng quyền hệ thống trong phiên của người dùng nên thấy và điều khiển được cả màn hình khoá, hộp thoại xin quyền (UAC) và cửa sổ quyền quản trị. Chỉ có tác dụng sau khi máy đã đăng nhập ít nhất một lần kể từ lúc bật.
+- **Tự chỉnh bitrate theo mạng** (từ 1.4.0): bitrate đã chọn là mức tối đa; khi mạng nghẽn máy tính tự hạ bitrate (kèm khung hình/giây, độ phân giải) rồi tăng lại khi mạng thông thoáng. Đổi mức không làm hình đứng.
+- **Đường truyền trực tiếp khi Tailscale phải đi vòng** (từ 1.4.0): đăng nhập và bắt tay luôn đi trong Tailscale; nếu Tailscale phải đi qua máy chủ trung chuyển thì hình/tiếng (đã mã hoá đầu-cuối) được thử gửi thẳng giữa hai máy, không được thì tự quay về Tailscale. Tắt được trong bảng điều khiển.
+- **Thêm/thu hồi màn hình giữa phiên**: nút “Thêm màn hình” tạo thêm một màn hình ảo mở rộng và mở nó ở cửa sổ mới (tự đặt lên màn hình thứ hai của thiết bị); số màn hình tối đa tính theo card đồ hoạ.
 - **Bảo mật**:
-  - Host chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10). Tường lửa Windows cũng chỉ mở cho các dải này.
+  - Cổng web/điều khiển (TCP 4199) chỉ nhận kết nối từ IP LAN và Tailscale (100.64.0.0/10); tường lửa Windows cũng chỉ mở cổng này cho các dải đó. Riêng UDP của TailDesk được mở cho mọi địa chỉ để dùng được đường truyền trực tiếp: mọi gói UDP đều phải khớp khoá của phiên đã bắt tay qua LAN/Tailscale.
   - Thiết bị **đăng nhập cùng tài khoản Tailscale** với host được vào thẳng (host kiểm tra bằng `tailscale whois`). Thiết bị khác phải nhập **mã ghép nối 6 số**. Mã dùng một lần, tự đổi sau 10 phút, khoá tạm sau 5 lần nhập sai.
   - Hình, tiếng và thao tác được mã hoá bằng WebRTC (DTLS-SRTP).
 
@@ -56,9 +60,9 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 
 ```
  Android / Chromebook / Trình duyệt                       Máy Windows (TailDesk Host)
- ┌───────────────────────────┐   HTTP :41990 (bắt tay)   ┌──────────────────────────────┐
+ ┌───────────────────────────┐   HTTP :4199 (bắt tay)   ┌──────────────────────────────┐
  │ Giao diện web (chung)     │ ────────────────────────▶ │ Go + Pion WebRTC             │
- │  - giải mã video phần cứng│ ◀──── WebRTC UDP :41998 ─ │  FFmpeg: ddagrab → NVENC/QSV/ │
+ │  - giải mã video phần cứng│ ◀──── WebRTC UDP :4198 ─ │  FFmpeg: ddagrab → NVENC/QSV/ │
  │  - DataChannel điều khiển │ ────── chuột/phím/bút ──▶ │          AMF → RTP           │
  └───────────────────────────┘                           │  WASAPI → Opus               │
             ▲                                            │  SendInput / Windows Ink     │
@@ -76,14 +80,14 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 1. Chạy `TailDesk-Setup-x.y.z.exe`. Bộ cài sẽ:
    - tải FFmpeg (bộ mã hoá video, khoảng 160 MB). Bản *offline* đã có sẵn FFmpeg. Khi nâng cấp, FFmpeg đã có được giữ lại;
    - tuỳ chọn cài Tailscale (qua winget, hoặc tải MSI chính thức);
-   - mở tường lửa cho cổng 41990/TCP và 41998/UDP, **chỉ cho LAN và Tailscale**;
+   - mở tường lửa cho cổng 4199/TCP và 4198/UDP, **chỉ cho LAN và Tailscale**;
    - đăng ký TailDesk tự chạy khi đăng nhập Windows, với quyền cao để điều khiển được cả các cửa sổ cần quyền Admin.
 2. Biểu tượng TailDesk hiện ở góc phải thanh Taskbar. Bấm vào biểu tượng để mở bảng điều khiển. Bảng điều khiển có mã ghép nối, địa chỉ LAN/Tailscale, thiết bị đang kết nối, danh sách thiết bị tin cậy và các cài đặt.
 3. Gỡ cài đặt như ứng dụng thường: **Settings → Apps → TailDesk → Uninstall**. Bộ gỡ dừng TailDesk, xoá tác vụ tự chạy và quy tắc tường lửa, rồi hỏi có xoá cài đặt hay không.
 
 ### 2. Android / Chromebook
 - Cài `TailDesk-Android-x.y.z.apk` (cho phép "Cài ứng dụng không rõ nguồn gốc"). Trên Chromebook, cần bật hỗ trợ ứng dụng Android hoặc chế độ nhà phát triển để cài APK.
-- Hoặc trên Chromebook: mở bản web rồi chọn **Cài đặt ứng dụng** trong menu Chrome (PWA). Cách này cần trang HTTPS có chứng chỉ được tin cậy: bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển TailDesk rồi mở `https://<tên-máy>.<tailnet>.ts.net:41990`.
+- Hoặc trên Chromebook: mở bản web rồi chọn **Cài đặt ứng dụng** trong menu Chrome (PWA). Cách này cần trang HTTPS có chứng chỉ được tin cậy: bật "Dùng chứng chỉ HTTPS của Tailscale" trong bảng điều khiển TailDesk rồi mở `https://<tên-máy>.<tailnet>.ts.net:4199`.
 - Bấm **Thêm máy tính** và nhập IP LAN (vd `192.168.1.20`) hoặc IP/tên Tailscale (vd `100.88.12.34`, `legion-5.tailxxxx.ts.net`).
 
 ### 3. NAS Synology (Docker)

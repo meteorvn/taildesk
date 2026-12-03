@@ -23,6 +23,33 @@ func EnableDPIAwareness()        {}
 func TuneSelf() string           { return "" }
 func BoostChild(int) string      { return "" }
 func SingleInstance(string) bool { return true }
+func OtherInstance(string) bool  { return false }
+func ReleaseInstance()           {}
+func IsSystem() bool             { return false }
+func GPUInfo() (string, int) {
+	if mb, _ := strconv.Atoi(os.Getenv("TAILDESK_TEST_GPU_MB")); mb > 0 {
+		return "nvidia", mb
+	}
+	return "", 0
+}
+func EnableDesktopFollow() bool { return false }
+func DesktopFollowing() bool    { return false }
+func InputDesktop() (string, bool) {
+	if testDir() != "" {
+		if b, err := os.ReadFile(filepath.Join(testDir(), "desktop.txt")); err == nil {
+			n := strings.TrimSpace(string(b))
+			return n, n != "denied"
+		}
+	}
+	return "Default", true
+}
+func RunAsSessionUser(string, ...string) error { return errUnsupported }
+func RunOnDesktop(string, string, []string)    {}
+func IntegrityNote() string                    { return "user" }
+
+type DeskFollower struct{}
+
+func (*DeskFollower) Follow() string { return "Default" }
 func ListMonitors() ([]Monitor, error) {
 	ms := []Monitor{{Name: "Màn hình 1", Device: `\\.\DISPLAY1`, W: 1920, H: 1080, Primary: true, Vendor: "other"}}
 	fakeVD.Lock()

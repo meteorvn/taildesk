@@ -35,9 +35,11 @@ export async function detectEnv() {
 export async function listHosts() {
   if (env.mode === 'nas') {
     const r = await fetch('nas/api/hosts', { cache: 'no-store' });
-    return r.ok ? r.json() : [];
+    return r.ok ? (await r.json()).map(h => +h.port === 41990 ? { ...h, port: 4199 } : h) : [];
   }
   let hosts = LS.get('td.hosts', []);
+  // Từ bản 1.4.0 máy tính dùng cổng 4199 (trước là 41990): máy đã lưu với cổng mặc định cũ được chuyển theo.
+  if (hosts.some(h => +h.port === 41990)) { hosts = hosts.map(h => +h.port === 41990 ? { ...h, port: 4199 } : h); LS.set('td.hosts', hosts); }
   if (env.pcClient) return hosts; // trên PC không tự thêm chính máy này vào danh sách
   if (env.selfHost && !hosts.some(h => h.address === env.selfHost.address && +h.port === env.selfHost.port)) {
     hosts.unshift({ id: uid(), name: env.selfHost.name, address: env.selfHost.address, port: env.selfHost.port });
@@ -47,7 +49,7 @@ export async function listHosts() {
 }
 
 export async function saveHost(h) {
-  h = { ...h, port: +h.port || 41990, address: h.address.trim() };
+  h = { ...h, port: +h.port || 4199, address: h.address.trim() };
   if (env.mode === 'nas') {
     const r = await fetch('nas/api/hosts', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(h) });
     if (!r.ok) throw new Error((await r.json().catch(() => ({}))).error || 'Không lưu được');
@@ -72,7 +74,7 @@ export function hostPart(a) { return a.includes(':') && !a.startsWith('[') ? `[$
 // Trang web chạy HTTPS chỉ được gọi HTTPS (trình duyệt chặn http). Máy tính chạy TailDesk từ bản
 // 1.2.4 nhận cả hai trên cùng một cổng. Ứng dụng Android không bị giới hạn này nên vẫn dùng http.
 const secureWeb = () => !env.native && location.protocol === 'https:';
-export const hostBase = h => `${secureWeb() ? 'https' : 'http'}://${hostPart(h.address)}:${h.port || 41990}`;
+export const hostBase = h => `${secureWeb() ? 'https' : 'http'}://${hostPart(h.address)}:${h.port || 4199}`;
 
 // Đường tới máy host. Bản web trên NAS thử gọi THẲNG từ trình duyệt trước (giống app Android),
 // vì NAS thường không tự đi được tới địa chỉ Tailscale 100.x; không được thì mới nhờ NAS chuyển tiếp.

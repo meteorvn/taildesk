@@ -32,6 +32,7 @@ type Config struct {
 	TailscaleAuto  bool      `json:"tailscaleAuto"`  // tự cho phép thiết bị cùng tài khoản Tailscale, không cần PIN
 	AllowedLogins  []string  `json:"allowedLogins"`  // thêm tài khoản Tailscale khác được phép
 	TailscaleHTTPS bool      `json:"tailscaleHttps"` // xin chứng chỉ HTTPS cho tên máy …ts.net (tên máy sẽ nằm trong sổ chứng chỉ công khai)
+	NoDirect       bool      `json:"noDirect"`       // tắt đường truyền trực tiếp qua Internet (chỉ dùng LAN và Tailscale cho hình/tiếng)
 	FFmpegPath     string    `json:"ffmpegPath"`
 	DefaultFPS     int       `json:"defaultFps"`
 	DefaultKbps    int       `json:"defaultKbps"`
@@ -61,7 +62,7 @@ func configDir() string {
 func defaultConfig() Config {
 	name, _ := os.Hostname()
 	return Config{
-		HostID: randomHex(8), Name: name, Port: 41990, UDPPort: 41998,
+		HostID: randomHex(8), Name: name, Port: 4199, UDPPort: 4198,
 		AllowLAN: true, AllowTailscale: true, TailscaleAuto: true,
 		DefaultFPS: 60, DefaultKbps: 30000, DefaultMode: "gaming", Audio: true,
 	}
@@ -78,11 +79,12 @@ func LoadConfig() *ConfigStore {
 		s.c.HostID = randomHex(8)
 	}
 	// Cổng cũ 47990/47998 trùng với Sunshine/Moonlight → tự chuyển sang cổng mới.
-	if s.c.Port == 0 || s.c.Port == 47990 {
-		s.c.Port = 41990
+	// Từ bản 1.4.0 cổng mặc định là 4199/TCP và 4198/UDP: cấu hình đang dùng cổng mặc định cũ được chuyển theo.
+	if s.c.Port == 0 || s.c.Port == 47990 || s.c.Port == 41990 {
+		s.c.Port = 4199
 	}
-	if s.c.UDPPort == 0 || s.c.UDPPort == 47998 {
-		s.c.UDPPort = 41998
+	if s.c.UDPPort == 0 || s.c.UDPPort == 47998 || s.c.UDPPort == 41998 {
+		s.c.UDPPort = 4198
 	}
 	s.saveLocked()
 	return s

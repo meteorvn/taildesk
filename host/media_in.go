@@ -152,7 +152,6 @@ func (s *Session) runCamera(ctx context.Context, track *webrtc.TrackRemote, port
 			s.mediaInfo("camera", msg)
 		}
 	}
-	go forwardRTP(ctx, track, port)
 	// Hình được đọc khỏi FFmpeg ngay khi có và chỉ giữ KHUNG MỚI NHẤT cho camera ảo. Camera ảo tự giữ nhịp
 	// 30 hình/giây; nếu bắt bộ giải mã chờ theo nhịp đó thì hình dồn lại và độ trễ tăng dần theo thời gian.
 	const frameSize = camW * camH * 3
@@ -175,28 +174,14 @@ func (s *Session) runCamera(ctx context.Context, track *webrtc.TrackRemote, port
 			free <- f
 		}
 	}()
-	// Bộ giải mã có thể dừng giữa chừng (mất khung hình chính quá lâu, FFmpeg bản lạ…) → chạy lại, tối đa vài lần.
-	for attempt := 0; attempt < 6 && ctx.Err() == nil; attempt++ {
-		args := append(append([]string{}, in...),
-			"-vf", fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=bgr24", camW, camH, camW, camH),
-			"-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
-		cmd := exec.CommandContext(ctx, s.app.ffmpeg, args...)
-		platform.ConfigureCmd(cmd)
-		errBuf := &tailBuffer{}
-		cmd.Stderr = errBuf
-		out, err := cmd.StdoutPipe()
-		if err != nil || cmd.Start() != nil {
-			s.setMediaErr("video", "không chạy được FFmpeg để giải mã hình từ camera")
-			s.mediaInfo("camera", "không chạy được FFmpeg để giải mã camera")
-			break
-		}
-		platform.AttachKillJob(cmd.Process.Pid)
+	// pump đọc ảnh đã giải mã từ FFmpeg cho tới khi nó dừng; trả về số khung hình đã nhận.
+	pump := func(out io.Reader) int {
 		got := 0
 		for {
 			frame := <-free
 			if _, err := io.ReadFull(out, frame); err != nil {
 				free <- frame
-				break
+				return got
 			}
 			got++
 			s.min.camFrames.Add(1)
@@ -212,6 +197,29 @@ func (s *Session) runCamera(ctx context.Context, track *webrtc.TrackRemote, port
 				latest <- frame
 			}
 		}
+	}
+	vf := fmt.Sprintf("scale=%d:%d:force_original_aspect_ratio=decrease:flags=fast_bilinear,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,format=bgr24", camW, camH, camW, camH)
+	if strings.EqualFold(track.Codec().MimeType, webrtc.MimeTypeVP8) {
+		s.runCameraVP8(ctx, track, vf, pump)
+		<-ctx.Done()
+		return
+	}
+	go forwardRTP(ctx, track, port)
+	// Bộ giải mã có thể dừng giữa chừng (mất khung hình chính quá lâu, FFmpeg bản lạ…) → chạy lại, tối đa vài lần.
+	for attempt := 0; attempt < 6 && ctx.Err() == nil; attempt++ {
+		args := append(append([]string{}, in...), "-vf", vf, "-fps_mode", "passthrough", "-f", "rawvideo", "pipe:1")
+		cmd := exec.CommandContext(ctx, s.app.ffmpeg, args...)
+		platform.ConfigureCmd(cmd)
+		errBuf := &tailBuffer{}
+		cmd.Stderr = errBuf
+		out, err := cmd.StdoutPipe()
+		if err != nil || cmd.Start() != nil {
+			s.setMediaErr("video", "không chạy được FFmpeg để giải mã hình từ camera")
+			s.mediaInfo("camera", "không chạy được FFmpeg để giải mã camera")
+			break
+		}
+		platform.AttachKillJob(cmd.Process.Pid)
+		got := pump(out)
 		cmd.Wait()
 		if ctx.Err() != nil {
 			return
@@ -401,6 +409,7 @@ type mediaIn struct {
 	micSince   time.Time
 	camFrames  atomic.Int64
 	camDropped atomic.Int64 // khung hình bỏ bớt để không dồn trễ
+	camLost    atomic.Int64 // số lần mất gói không phục hồi được (phải xin khung hình chính mới)
 	micBytes   atomic.Int64
 	lastFrames int64
 	lastBytes  int64
@@ -630,6 +639,9 @@ func mediaCaps() map[string]bool {
 		"gamepad":    err == nil,
 		"virtualCam": platform.VirtualCameraInstalled(),
 		"virtualMic": platform.HasVirtualMic(),
+		"rel1":       true,                      // chuột khoá: di chuyển 1:1 khi con trỏ đang hiện → thiết bị vẽ trước được con trỏ
+		"abr":        true,                      // nhận báo cáo mạng ("net") và tự chỉnh bitrate
+		"fast":       true,                      // nhận lệnh di chuột trên kênh "fast" (không chờ gửi lại gói mất)
 		"mediaMenu":  true,                      // hiểu lệnh "media" và báo trạng thái camera/micro
 		"focus":      platform.FocusSupported(), // báo chính xác khi đang ở ô nhập chữ (lệnh "kbd")
 	}
