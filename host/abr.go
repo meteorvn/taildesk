@@ -84,6 +84,11 @@ func push(v []float64, x float64, n int) []float64 {
 	return v
 }
 
+// pathImproved: đường truyền vừa tốt lên hẳn (Tailscale chuyển từ đi vòng sang nối thẳng) → bỏ giới hạn đã đo, tăng nhanh lại.
+func (a *abrState) pathImproved() {
+	a.capEst, a.probeAt, a.probeWait, a.good = 0, time.Time{}, abrProbeBase, 0
+}
+
 // observe nhận số đo của một giây. Trả về bitrate mới (kbps) và lý do nếu cần đổi, ngược lại 0.
 func (a *abrState) observe(now time.Time, sm abrSample, sentKbps float64) (int, string) {
 	if !a.on || a.target <= 0 {

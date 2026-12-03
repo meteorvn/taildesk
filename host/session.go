@@ -1112,6 +1112,7 @@ func (s *Session) updatePlayoutID() {
 
 // firstStart bật encoder ngay khi kết nối thông. Nếu không bật được, báo lý do cho thiết bị rồi đóng phiên.
 func (s *Session) firstStart() {
+	go s.watchPath()
 	err := s.startVideo()
 	if err == nil || s.ctx.Err() != nil {
 		s.sendMonitors() // cập nhật tên encoder cho thiết bị
@@ -1123,6 +1124,65 @@ func (s *Session) firstStart() {
 	case <-time.After(3 * time.Second):
 	}
 	s.Close(err.Error())
+}
+
+// watchPath theo dõi đường Tailscale tới thiết bị trong suốt phiên.
+//   - Lúc đầu Tailscale hay đi vòng qua máy chủ trung chuyển rồi mới nối thẳng sau vài giây: "tailscale ping" thúc nó thử nối
+//     thẳng ngay. Khi Tailscale chuyển sang nối thẳng, hình/tiếng tự đi đường mới (không cần kết nối lại) – ở đây chỉ cập nhật
+//     thông số và cho bộ tự chỉnh bitrate tăng nhanh lại.
+//   - Vẫn đi vòng thì chạy chẩn đoán mạng và báo cho thiết bị biết nguyên nhân, cách sửa.
+func (s *Session) watchPath() {
+	ip := net.ParseIP(s.Caller.IP)
+	if ip == nil || (!isTailscaleIP(ip) && !testMode) || s.path == "direct" {
+		return
+	}
+	if strings.HasPrefix(s.path, "ts") && s.path != "ts-direct" {
+		go func() {
+			out, _ := runTSAll(30*time.Second, "ping", "--c=20", "--timeout=2s", "--until-direct=true", ip.String())
+			last := strings.TrimSpace(string(out))
+			if i := strings.LastIndex(last, "\n"); i >= 0 {
+				last = last[i+1:]
+			}
+			s.app.logf("Phiên %s: tailscale ping %s → %s", s.ID, ip, last)
+		}()
+	}
+	diagSent := false
+	tick := time.NewTicker(4 * time.Second)
+	defer tick.Stop()
+	for n := 0; ; n++ {
+		select {
+		case <-s.ctx.Done():
+			return
+		case <-tick.C:
+		}
+		path, relay := netPath(ip)
+		s.mu.Lock()
+		old := s.path
+		if path != old && path != "ts" {
+			s.path, s.relay = path, relay
+			if path == "ts-direct" {
+				s.abr.pathImproved()
+			}
+		}
+		s.mu.Unlock()
+		if path != old && path != "ts" {
+			if path == "ts-direct" {
+				s.app.logf("Phiên %s: Tailscale đã nối thẳng tới thiết bị (trước đó đi vòng qua máy chủ trung chuyển %s)", s.ID, s.relay)
+			} else {
+				s.app.logf("Phiên %s: đường Tailscale tới thiết bị đổi: %s → %s %s", s.ID, old, path, relay)
+			}
+			s.sendMonitors()
+		}
+		// Đi vòng quá 15 giây: chẩn đoán phía máy tính và gửi kết luận cho thiết bị (một lần mỗi phiên).
+		if path == "ts-relay" && !diagSent && n >= 3 {
+			diagSent = true
+			go func() {
+				if d := s.app.runNetDiag(false); d != nil {
+					s.send("netdiag", map[string]any{"verdict": d.Verdict, "advice": d.Advice, "relay": relay})
+				}
+			}()
+		}
+	}
 }
 
 // addVirtualDisplay cắm một màn hình ảo đúng độ phân giải của thiết bị và chuyển phiên sang màn hình đó.

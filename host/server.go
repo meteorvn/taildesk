@@ -68,6 +68,9 @@ func (a *App) routes() http.Handler {
 		}
 		writeJSON(w, 200, map[string]bool{"ok": true})
 	}))
+	mux.HandleFunc("POST /api/admin/netcheck", a.admin(func(w http.ResponseWriter, r *http.Request) {
+		writeJSON(w, 200, a.runNetDiag(true))
+	}))
 	mux.HandleFunc("POST /api/admin/quit", a.admin(func(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 200, map[string]bool{"ok": true})
 		a.logf("Nhường chỗ cho bản TailDesk chạy quyền hệ thống (dịch vụ)")
@@ -202,6 +205,9 @@ func (a *App) handleInfo(w http.ResponseWriter, r *http.Request) {
 		// Đường truyền tới thiết bị đang hỏi, và có nên thử đường trực tiếp qua Internet không (khi Tailscale phải đi vòng).
 		path, relay := netPath(remoteIP(r))
 		resp["net"] = map[string]any{"path": path, "relay": relay, "direct": path == "ts-relay" && !cfg.NoDirect}
+		if d := a.diagSnapshot(); d != nil && path == "ts-relay" {
+			resp["net"].(map[string]any)["verdict"], resp["net"].(map[string]any)["advice"] = d.Verdict, d.Advice
+		}
 		resp["defaults"] = map[string]any{"fps": cfg.DefaultFPS, "kbps": cfg.DefaultKbps, "mode": cfg.DefaultMode, "audio": cfg.Audio}
 	}
 	writeJSON(w, 200, resp)
@@ -375,7 +381,7 @@ func (a *App) handleAdminState(w http.ResponseWriter, r *http.Request) {
 	}
 	exe, _ := os.Executable()
 	writeJSON(w, 200, map[string]any{
-		"version": Version, "name": cfg.Name, "pin": pin, "pinExpires": exp, "priv": platform.IntegrityNote(), "service": serviceState(),
+		"version": Version, "name": cfg.Name, "pin": pin, "pinExpires": exp, "priv": platform.IntegrityNote(), "service": serviceState(), "netDiag": a.diagSnapshot(),
 		"tailscale": ts.Status(), "lanIPs": ips, "port": cfg.Port, "udpPort": cfg.UDPPort,
 		"sessions": sess, "devices": devs, "monitors": mons,
 		"encoders": a.Encoders(), "codecs": codecsAvailable(a.Encoders()), "probing": probing,

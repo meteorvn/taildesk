@@ -26,7 +26,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.4.1"
+var Version = "1.4.2"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -59,6 +59,7 @@ type App struct {
 
 	camOwner *Session // phiên đang giữ camera ảo (chỉ một camera ảo trên máy)
 	udpErr   string   // lý do không mở được cổng UDP cố định (rỗng = bình thường)
+	diag     *netDiag // chẩn đoán mạng gần nhất (netdiag.go)
 
 	// Micro mặc định của Windows đang được mượn cho micro của thiết bị (media_in.go).
 	micMu    sync.Mutex
@@ -73,6 +74,7 @@ type App struct {
 func (a *App) logf(format string, args ...any) {
 	line := time.Now().Format("15:04:05 ") + fmt.Sprintf(format, args...)
 	log.Println(line)
+	appendLogFile(line)
 	a.mu.Lock()
 	a.logs = append(a.logs, line)
 	if len(a.logs) > 300 {
@@ -364,6 +366,7 @@ func main() {
 	autoFlag := flag.Bool("autostart", false, "tự chạy lúc đăng nhập: nếu TailDesk đã chạy sẵn thì thoát, không mở cửa sổ")
 	flag.Parse()
 	sysMode := *sysFlag && platform.IsSystem()
+	initLogFiles()
 
 	platform.EnableDPIAwareness()
 	tuneNote := platform.TuneSelf()
@@ -492,6 +495,13 @@ func main() {
 		a.logf("Ưu tiên cho TailDesk: %s", tuneNote)
 	}
 	a.logf("TailDesk %s đang chạy: cổng %d (HTTP + HTTPS) và %d (UDP)", Version, c.Port, c.UDPPort)
+	go func() { // chẩn đoán mạng sau khi Tailscale đã ổn định, rồi mỗi 6 giờ
+		time.Sleep(30 * time.Second)
+		for {
+			a.runNetDiag(true)
+			time.Sleep(6 * time.Hour)
+		}
+	}()
 	switch platform.IntegrityNote() {
 	case "system":
 		platform.EnableDesktopFollow()

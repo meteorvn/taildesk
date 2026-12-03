@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.4.1';
+const VERSION = '1.4.2';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -15,12 +15,16 @@ const DEFAULTS = {
   codec: 'auto', fps: 60, kbps: 20000, resolution: 'native', mode: 'gaming', audio: true,
   touchMode: 'touchpad', penMode: 'ink', touchpadSpeed: 1.4, scrollSpeed: 3, showStats: false,
   colorAccurate: false, autoFullscreen: isTouch, scrollWhenZoomed: false,
-  autoKeyboard: 'off', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true, dragOut: true, lite: 'auto', autoAdapt: true, abr: true, direct: true,
+  autoKeyboard: 'off', keyMode: 'device', drawCursor: isTouch, smooth: 'auto', audioOut: 'both', micDefault: true, camQuality: 'mid', penTrail: true, gamepad: true, displayMode: 'ask', localZoom: true, edgeRelease: true, dragOut: true, lite: 'auto', autoAdapt: true, abr: true, direct: false,
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => { api.LS.set('td.settings', settings); applyLite(); };
-// Bản 1.4.1: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
+// Bản 1.4.2: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
+// Bản 1.4.2: thử "truyền trực tiếp" mặc định TẮT. Khi Tailscale đã phải đi vòng thì đường này gần như luôn thất bại (cùng
+// một lý do: NAT/tường lửa hai phía đều khó) mà lại làm mỗi lần kết nối chậm thêm 7 giây.
+if (!api.LS.get('td.mig142', 0)) { api.LS.set('td.mig142', 1); if (settings.direct) { settings.direct = false; api.LS.set('td.settings', settings); } }
 if (!api.LS.get('td.mig140', 0)) { api.LS.set('td.mig140', 1); if (settings.autoKeyboard !== 'off') { settings.autoKeyboard = 'off'; api.LS.set('td.settings', settings); } }
+let netDiag = null; // kết luận chẩn đoán mạng của máy tính (khi Tailscale đi vòng)
 const IS_DUAL = !!new URLSearchParams(location.search).get('dual'); // cửa sổ phụ (màn hình thêm) do cửa sổ chính mở
 // Chế độ nhẹ: tắt hiệu ứng làm mờ/đổ bóng/chuyển động (tốn GPU khi chồng lên video) trên máy yếu như Chromebook ARM.
 const weakDevice = /CrOS/.test(navigator.userAgent) && /aarch64|arm/i.test(navigator.userAgent) || (navigator.hardwareConcurrency || 8) <= 4;
@@ -350,7 +354,7 @@ async function settingsSheet() {
     <div class="field"><label>Chế độ nhẹ (máy yếu, Chromebook ARM)</label>${seg('lite', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], settings.lite)}
       <div class="hint">Tắt hiệu ứng làm mờ, đổ bóng và chuyển động để dành sức cho việc giải mã hình. Tự động: bật trên Chromebook ARM và máy ít nhân.</div></div>
     <label class="switch"><span>Tự chỉnh bitrate theo mạng<small>Bitrate đã chọn là mức tối đa. Khi mạng nghẽn (mất gói, trễ tăng), máy tính tự hạ bitrate – kèm khung hình/giây và độ phân giải nếu cần – rồi tăng lại khi mạng thông thoáng. Nên bật khi dùng qua Internet.</small></span><input type="checkbox" name="abr" ${settings.abr !== false ? 'checked' : ''}></label>
-    <label class="switch"><span>Truyền trực tiếp khi Tailscale phải đi vòng<small>Nếu Tailscale không nối thẳng được hai máy (đi qua máy chủ trung chuyển, chậm), thử gửi hình/tiếng thẳng qua Internet. Đăng nhập và bắt tay vẫn qua Tailscale; không được thì tự quay về Tailscale.</small></span><input type="checkbox" name="direct" ${settings.direct !== false ? 'checked' : ''}></label>
+    <label class="switch"><span>Thử truyền trực tiếp khi Tailscale phải đi vòng<small>Thử gửi hình/tiếng thẳng qua Internet ngoài Tailscale (bắt tay vẫn qua Tailscale). Thường KHÔNG thông: Tailscale đi vòng nghĩa là mạng hai phía đều chặn kiểu nối thẳng này, và mỗi lần thử làm kết nối chậm thêm 7 giây. Cách hiệu quả là mở cổng UDP 41641 trên router của máy tính (xem Thông số khi đang đi vòng).</small></span><input type="checkbox" name="direct" ${settings.direct !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Tự giảm tải khi thiết bị giải mã không kịp<small>Nếu hình giật vì thiết bị này xử lý chưa kịp, tự hạ dần độ phân giải rồi số khung hình/giây. Không áp dụng khi nghẽn ở máy tính hay mạng.</small></span><input type="checkbox" name="autoAdapt" ${settings.autoAdapt !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay một nét mờ tại đầu bút trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
@@ -503,7 +507,8 @@ async function connect(h, opts = {}) {
     setTimeout(() => connect(h, { ...opts, noDirect: true, display: opts.display || display }), 300);
   };
   if (inf.net?.path === 'ts-relay' && !tryDirect && !opts.second)
-    toast(`Tailscale tới máy này đang đi vòng qua máy chủ trung chuyển${inf.net.relay ? ' (' + inf.net.relay + ')' : ''} nên chậm hơn nối thẳng. TailDesk sẽ tự hạ bitrate cho vừa đường truyền.`, 7000);
+    toast(`Tailscale tới máy này đang đi vòng qua máy chủ trung chuyển${inf.net.relay ? ' (' + inf.net.relay + ')' : ''}. TailDesk đang thúc Tailscale nối thẳng và sẽ tự hạ bitrate cho vừa đường truyền.` + (inf.net.advice ? ' ' + inf.net.advice : ''), 9000);
+  netDiag = null;
   const mySession = session = new Session(h, { ...settings, direct: tryDirect, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH, tab: TAB, monitor: opts.monitor ?? settings.monitor });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
 
@@ -556,6 +561,11 @@ async function connect(h, opts = {}) {
   });
   session.addEventListener('rumble', e => pads?.rumble(e.detail));
   session.addEventListener('mediainfo', e => onMediaInfo(e.detail));
+  // Máy tính đã chẩn đoán vì sao Tailscale phải đi vòng: báo một lần mỗi phiên, giữ lại để hiện trong Thông số.
+  session.addEventListener('netdiag', e => {
+    netDiag = e.detail || null;
+    if (netDiag && !opts.second) toast(`Vẫn đi vòng qua máy chủ trung chuyển${netDiag.relay ? ' ' + netDiag.relay : ''}. ${netDiag.verdict}. ${netDiag.advice}`, 15000);
+  });
   session.addEventListener('media', e => onMediaStatus(e.detail));
   session.addEventListener('hello', e => onHello(e.detail));
   session.addEventListener('cur', e => input.onCursor(e.detail));
@@ -735,6 +745,7 @@ function renderStats() {
     `${(c.codec || '').toUpperCase()} ${c.w || '?'}×${c.h || '?'} · ${f(c.fps)} fps`,
     `Bitrate ${f((c.kbps || 0) / 1000, 1)} Mbps · mất gói ${f(c.loss, 1)}%` + (hello?.abr ? ` · tự chỉnh ${f((hello.nowKbps || 0) / 1000, 1)}/${f((hello.kbps || 0) / 1000, 0)} Mbps` : ''),
     `Mạng ${PATHS[hello?.path]?.(hello) || c.net || '?'} · RTT ${f(c.rttMs, 1)} ms`,
+    ...(hello?.path === 'ts-relay' && netDiag ? [`Lý do: ${netDiag.verdict}`] : []),
     `Giải mã ${f(c.decodeMs, 1)} ms${c.hw ? ' (phần cứng)' : c.hw === false ? ' (phần mềm)' : ''} · đệm ${f(c.jitterMs, 1)} ms`,
     `Độ trễ ước tính ≈ ${f(c.latencyMs)} ms`,
     `Host: ${hs.encoder || hello?.encoder || '?'} · ${f(hs.fps)} fps`,

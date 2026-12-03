@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net"
 	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,6 +58,11 @@ func (p *tsPeers) lookup(ip string) (tsPeer, bool) {
 // Trả thêm mã vùng máy chủ trung chuyển nếu có.
 func netPath(ip net.IP) (string, string) {
 	if testMode {
+		if b, err := os.ReadFile(filepath.Join(os.Getenv("TAILDESK_TEST_DIR"), "path.txt")); err == nil {
+			if v := strings.TrimSpace(string(b)); v != "" {
+				return v, "thử"
+			}
+		}
 		if v := os.Getenv("TAILDESK_TEST_PATH"); v != "" {
 			return v, "thử"
 		}

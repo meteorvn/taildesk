@@ -109,6 +109,7 @@
         <div class="list-row"><div><b>Bút cảm ứng (Windows Ink)</b><small id="penInfo">–</small></div></div>
         <div class="list-row"><div><b>FFmpeg</b><small id="ffInfo">–</small></div></div>
         <div class="list-row"><div><b>Quyền chạy</b><small id="privInfo">–</small></div></div>
+        <div class="list-row"><div><b>Mạng của máy này (Tailscale)</b><small id="netInfo">Chưa kiểm tra</small></div><button class="btn ghost" id="netCheckBtn">Kiểm tra</button></div>
         <div class="list-row"><div><b>Thành phần mở rộng</b><small id="extraInfo">–</small></div></div>
       </section>
 
@@ -208,6 +209,8 @@ function render(s) {
     user: 'Quyền thường: không điều khiển được cửa sổ quyền quản trị, hộp thoại xin quyền, màn hình khoá. Chạy lại bộ cài và chọn mục “Dịch vụ TailDesk”',
   })[s.priv] || '–';
   if (s.service === 'stopped') $('#privInfo').textContent += ' · Dịch vụ TailDesk đã cài nhưng đang dừng';
+  const nd = s.netDiag;
+  $('#netInfo').textContent = nd ? `${nd.verdict}. ${nd.advice}` : 'Chưa kiểm tra (tự kiểm tra 30 giây sau khi TailDesk chạy)';
   const ex = s.extras || {}, mi = s.micInstall || {};
   const exKey = JSON.stringify([ex, mi]);
   if (exKey !== extraKey) { // chỉ vẽ lại khi đổi, để nút không mất giữa lúc bấm
@@ -238,6 +241,12 @@ $('#btnClient').onclick = async () => { try { await api('open-client', 'POST'); 
 $('#btnPin').onclick = async () => { await api('pin', 'POST'); refresh(); };
 $('#btnProbe').onclick = async () => { await api('probe', 'POST'); toast('Đang dò lại bộ mã hoá…'); refresh(); };
 $('#btnTs').onclick = async () => { try { await api('tailscale-login', 'POST'); toast('Đã mở trang đăng nhập Tailscale trong trình duyệt'); } catch (e) { toast(e.message); } };
+$('#netCheckBtn').onclick = async () => {
+  const b = $('#netCheckBtn'); b.disabled = true; $('#netInfo').textContent = 'Đang kiểm tra (khoảng 5–20 giây)…';
+  try { const d = await api('netcheck', 'POST', {}); $('#netInfo').textContent = d ? `${d.verdict}. ${d.advice}` : 'Không chạy được “tailscale netcheck”'; }
+  catch (e) { $('#netInfo').textContent = e.message; }
+  b.disabled = false;
+};
 const save = async patch => { try { await api('config', 'POST', patch); toast('Đã lưu'); } catch (e) { toast(e.message); } editing = false; refresh(); };
 document.querySelectorAll('[data-cfg]').forEach(el => el.onchange = () => save({ [el.dataset.cfg]: el.checked }));
 $('#name').onfocus = () => editing = true; $('#name').onchange = () => save({ name: $('#name').value });
