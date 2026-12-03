@@ -20,8 +20,9 @@ type tsPeers struct {
 }
 
 type tsPeer struct {
-	CurAddr string // địa chỉ nối thẳng đang dùng (rỗng = đang đi qua máy chủ trung chuyển)
-	Relay   string // mã vùng máy chủ trung chuyển gần nhất
+	CurAddr   string // địa chỉ nối thẳng đang dùng (rỗng = đang đi vòng)
+	Relay     string // mã vùng máy chủ trung chuyển (DERP) của Tailscale
+	PeerRelay string // trạm trung chuyển riêng (peer relay, ip:port:vni) nếu đang đi qua đó
 }
 
 var peers = &tsPeers{}
@@ -38,12 +39,13 @@ func (p *tsPeers) lookup(ip string) (tsPeer, bool) {
 					TailscaleIPs []string
 					CurAddr      string
 					Relay        string
+					PeerRelay    string
 				}
 			}
 			if json.Unmarshal(out, &raw) == nil {
 				for _, pr := range raw.Peer {
 					for _, a := range pr.TailscaleIPs {
-						p.byIP[a] = tsPeer{CurAddr: pr.CurAddr, Relay: pr.Relay}
+						p.byIP[a] = tsPeer{CurAddr: pr.CurAddr, Relay: pr.Relay, PeerRelay: pr.PeerRelay}
 					}
 				}
 			}
@@ -54,8 +56,9 @@ func (p *tsPeers) lookup(ip string) (tsPeer, bool) {
 }
 
 // netPath phân loại đường truyền tới thiết bị ở địa chỉ ip:
-// "lan", "ts-direct" (Tailscale nối thẳng), "ts-relay" (Tailscale qua máy chủ trung chuyển), "ts" (Tailscale, chưa rõ).
-// Trả thêm mã vùng máy chủ trung chuyển nếu có.
+// "lan", "ts-direct" (Tailscale nối thẳng), "ts-peer" (qua trạm trung chuyển riêng – peer relay, vd NAS),
+// "ts-relay" (qua máy chủ trung chuyển DERP của Tailscale), "ts" (Tailscale, chưa rõ).
+// Trả thêm mã vùng máy chủ trung chuyển / địa chỉ trạm trung chuyển riêng nếu có.
 func netPath(ip net.IP) (string, string) {
 	if testMode {
 		if b, err := os.ReadFile(filepath.Join(os.Getenv("TAILDESK_TEST_DIR"), "path.txt")); err == nil {
@@ -76,6 +79,12 @@ func netPath(ip net.IP) (string, string) {
 		return "ts", ""
 	case p.CurAddr != "":
 		return "ts-direct", ""
+	case p.PeerRelay != "":
+		h := p.PeerRelay
+		if i := strings.LastIndex(h, ":"); i > 0 { // bỏ phần vni ở cuối
+			h = h[:i]
+		}
+		return "ts-peer", h
 	}
 	return "ts-relay", p.Relay
 }

@@ -40,6 +40,14 @@ Report:
 	}
 }
 
+func TestTSVersion(t *testing.T) {
+	for v, want := range map[string]bool{"1.84.3": false, "1.86.0": true, "1.90.6-t1234": true, "2.0.0": true, "": true} {
+		if tsAtLeast(v, 1, 86) != want {
+			t.Errorf("%q", v)
+		}
+	}
+}
+
 func TestNetcheckNoUDPAndWarp(t *testing.T) {
 	d, _ := parseNetcheck([]byte(`{"UDP":false}`))
 	d.explain()

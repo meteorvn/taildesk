@@ -1136,6 +1136,7 @@ func (s *Session) watchPath() {
 	if ip == nil || (!isTailscaleIP(ip) && !testMode) || s.path == "direct" {
 		return
 	}
+	s.app.logf("Phiên %s: đường Tailscale tới thiết bị lúc bắt đầu: %s %s", s.ID, s.path, s.relay)
 	if strings.HasPrefix(s.path, "ts") && s.path != "ts-direct" {
 		go func() {
 			out, _ := runTSAll(30*time.Second, "ping", "--c=20", "--timeout=2s", "--until-direct=true", ip.String())
@@ -1160,15 +1161,18 @@ func (s *Session) watchPath() {
 		old := s.path
 		if path != old && path != "ts" {
 			s.path, s.relay = path, relay
-			if path == "ts-direct" {
+			if path == "ts-direct" || path == "ts-peer" {
 				s.abr.pathImproved()
 			}
 		}
 		s.mu.Unlock()
 		if path != old && path != "ts" {
-			if path == "ts-direct" {
-				s.app.logf("Phiên %s: Tailscale đã nối thẳng tới thiết bị (trước đó đi vòng qua máy chủ trung chuyển %s)", s.ID, s.relay)
-			} else {
+			switch path {
+			case "ts-direct":
+				s.app.logf("Phiên %s: Tailscale đã nối thẳng tới thiết bị (trước đó %s)", s.ID, old)
+			case "ts-peer":
+				s.app.logf("Phiên %s: Tailscale chuyển sang đi qua trạm trung chuyển riêng (peer relay) %s (trước đó %s)", s.ID, relay, old)
+			default:
 				s.app.logf("Phiên %s: đường Tailscale tới thiết bị đổi: %s → %s %s", s.ID, old, path, relay)
 			}
 			s.sendMonitors()

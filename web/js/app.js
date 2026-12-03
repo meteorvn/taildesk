@@ -5,7 +5,7 @@ import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.4.2';
+const VERSION = '1.4.3';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -19,8 +19,8 @@ const DEFAULTS = {
 };
 const settings = { ...DEFAULTS, ...api.LS.get('td.settings', {}) };
 const saveSettings = () => { api.LS.set('td.settings', settings); applyLite(); };
-// Bản 1.4.2: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
-// Bản 1.4.2: thử "truyền trực tiếp" mặc định TẮT. Khi Tailscale đã phải đi vòng thì đường này gần như luôn thất bại (cùng
+// Bản 1.4.3: bàn phím ảo mặc định KHÔNG tự hiện (bấm nút Bàn phím khi cần). Cài đặt cũ được chuyển một lần; muốn tự hiện thì bật lại trong Cài đặt.
+// Bản 1.4.3: thử "truyền trực tiếp" mặc định TẮT. Khi Tailscale đã phải đi vòng thì đường này gần như luôn thất bại (cùng
 // một lý do: NAT/tường lửa hai phía đều khó) mà lại làm mỗi lần kết nối chậm thêm 7 giây.
 if (!api.LS.get('td.mig142', 0)) { api.LS.set('td.mig142', 1); if (settings.direct) { settings.direct = false; api.LS.set('td.settings', settings); } }
 if (!api.LS.get('td.mig140', 0)) { api.LS.set('td.mig140', 1); if (settings.autoKeyboard !== 'off') { settings.autoKeyboard = 'off'; api.LS.set('td.settings', settings); } }
@@ -733,7 +733,8 @@ function autoAdapt() {
 
 const PATHS = {
   lan: () => 'LAN', ts: () => 'Tailscale', 'ts-direct': () => 'Tailscale (nối thẳng)',
-  'ts-relay': h => `Tailscale qua máy chủ trung chuyển${h.relay ? ' ' + h.relay : ''} (chậm)`, direct: () => 'trực tiếp qua Internet',
+  'ts-relay': h => `Tailscale qua máy chủ trung chuyển${h.relay ? ' ' + h.relay : ''} của Tailscale (chậm)`,
+  'ts-peer': h => `Tailscale qua trạm trung chuyển riêng${h.relay ? ' ' + h.relay : ''} (peer relay)`, direct: () => 'trực tiếp qua Internet',
 };
 function renderStats() {
   const box = $('#statsBox');

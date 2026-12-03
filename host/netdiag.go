@@ -21,16 +21,17 @@ import (
 // vì nó đứng yên một chỗ. Ở đây máy host đọc `tailscale netcheck` để biết phía nó có "khó" không và nói rõ cần làm gì.
 
 type netDiag struct {
-	At       time.Time `json:"at"`
-	UDP      bool      `json:"udp"`      // gửi/nhận được UDP ra Internet
-	HardNAT  bool      `json:"hardNat"`  // router đổi cổng theo từng đích (MappingVariesByDestIP)
-	PortMap  []string  `json:"portMap"`  // UPnP / NAT-PMP / PCP có trên router
-	PublicIP string    `json:"publicIp"` // địa chỉ Internet công khai của máy host
-	NearDERP string    `json:"nearDerp"` // máy chủ trung chuyển gần nhất
-	LANIP    string    `json:"lanIp"`    // địa chỉ LAN của máy host (để chuyển tiếp cổng)
-	Verdict  string    `json:"verdict"`  // tóm tắt
-	Advice   string    `json:"advice"`   // cần làm gì
-	Raw      string    `json:"-"`
+	At        time.Time `json:"at"`
+	UDP       bool      `json:"udp"`       // gửi/nhận được UDP ra Internet
+	HardNAT   bool      `json:"hardNat"`   // router đổi cổng theo từng đích (MappingVariesByDestIP)
+	PortMap   []string  `json:"portMap"`   // UPnP / NAT-PMP / PCP có trên router
+	PublicIP  string    `json:"publicIp"`  // địa chỉ Internet công khai của máy host
+	NearDERP  string    `json:"nearDerp"`  // máy chủ trung chuyển gần nhất
+	LANIP     string    `json:"lanIp"`     // địa chỉ LAN của máy host (để chuyển tiếp cổng)
+	Verdict   string    `json:"verdict"`   // tóm tắt
+	Advice    string    `json:"advice"`    // cần làm gì
+	TSVersion string    `json:"tsVersion"` // phiên bản Tailscale trên máy host
+	Raw       string    `json:"-"`
 }
 
 var diagMu sync.Mutex
@@ -103,6 +104,15 @@ func parseNetcheck(out []byte) (netDiag, bool) {
 		}
 	}
 	return d, true
+}
+
+// tsAtLeast: phiên bản dạng "1.90.6" (có thể kèm hậu tố) có từ major.minor trở lên không.
+func tsAtLeast(v string, major, minor int) bool {
+	var a, b int
+	if n, _ := fmt.Sscanf(strings.TrimSpace(v), "%d.%d", &a, &b); n < 2 {
+		return true // không đọc được thì không kết luận
+	}
+	return a > major || a == major && b >= minor
 }
 
 // explain điền phần tóm tắt và lời khuyên.
@@ -180,7 +190,13 @@ func (a *App) runNetDiag(force bool) *netDiag {
 		return cur
 	}
 	d.At, d.LANIP, d.Raw = time.Now(), lanIPv4(), string(out)
+	if v, _ := runTS(5*time.Second, "version"); len(v) > 0 {
+		d.TSVersion = strings.TrimSpace(strings.SplitN(string(v), "\n", 2)[0])
+	}
 	d.explain()
+	if d.TSVersion != "" && !tsAtLeast(d.TSVersion, 1, 86) {
+		d.Advice += fmt.Sprintf(" Lưu ý: Tailscale trên máy này là bản %s – muốn đi qua trạm trung chuyển riêng (peer relay) phải từ 1.86 trở lên.", d.TSVersion)
+	}
 	a.mu.Lock()
 	a.diag = &d
 	a.mu.Unlock()
@@ -188,7 +204,7 @@ func (a *App) runNetDiag(force bool) *netDiag {
 	if len(d.PortMap) > 0 {
 		pm = strings.Join(d.PortMap, ", ")
 	}
-	a.logf("Chẩn đoán mạng máy tính: UDP %v, NAT khó %v, mở cổng tự động %s, IP công khai %s → %s", d.UDP, d.HardNAT, pm, d.PublicIP, d.Verdict)
+	a.logf("Chẩn đoán mạng máy tính: Tailscale %s, UDP %v, NAT khó %v, mở cổng tự động %s, IP công khai %s → %s", d.TSVersion, d.UDP, d.HardNAT, pm, d.PublicIP, d.Verdict)
 	writeDiagFile("netcheck.txt", fmt.Sprintf("%s\r\n%s\r\nGợi ý: %s\r\n\r\n%s", d.At.Format("2006-01-02 15:04:05"), d.Verdict, d.Advice, d.Raw))
 	return &d
 }

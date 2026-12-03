@@ -56,6 +56,8 @@ func newABR(ceil int, path string) abrState {
 	case "lan":
 	case "ts-direct":
 		start = 12000
+	case "ts-peer": // trạm trung chuyển riêng: nhanh hơn DERP nhưng còn tuỳ đường lên mạng của trạm
+		start = 8000
 	case "direct":
 		start = 8000
 	default: // Tailscale qua máy chủ trung chuyển, hoặc chưa rõ
