@@ -21,6 +21,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
   - Chế độ **Đồ hoạ**: preset chất lượng cao, dùng AQ, cho phép khung I lớn để chữ và nét mảnh sắc hơn.
   - Màu được gắn chuẩn BT.709. Tuỳ chọn **Màu chuẩn xác tuyệt đối** đổi màu bằng CPU theo đúng ma trận BT.709.
   - Tự chọn codec theo khả năng của từng thiết bị: ưu tiên codec mà thiết bị giải mã được bằng phần cứng (⚡).
+  - **VP9/VP8 kiểu Chrome Remote Desktop** (từ 1.5.0): mã hoá bằng CPU (libvpx) với đúng các thông số CRD dùng – bitrate cố định, lượng tử 10–50, chế độ nội dung màn hình, làm mới dần thay cho khung hình chính định kỳ, VP9 tốc độ 6. Thiết bị giải mã bằng phần mềm nên tránh được độ trễ của bộ giải mã phần cứng trên một số máy (vd Chromebook Snapdragon). Ở chế độ Tự động, nếu thiết bị giải mã H.264/H.265 chậm (≥ 25 ms/khung) TailDesk tự ghi nhớ và chuyển sang codec khác; nút "Đo lại" trong Chất lượng xoá ghi nhớ này.
 - **Nhiều màn hình**: chuyển qua lại bằng nút 1, 2, 3… trên thanh công cụ. Mỗi màn hình tự dùng GPU đang nối với nó.
 - **Âm thanh** hệ thống (WASAPI loopback → Opus stereo, khung 10 ms).
 - **Bút stylus**: gửi lực nhấn, độ nghiêng, xoay, đầu tẩy và nút bên vào Windows Ink. Chạy được với Photoshop, Krita, Clip Studio, OneNote… Khi đang dùng bút, chạm bằng tay bị bỏ qua để tránh tì tay nhầm.
@@ -34,7 +35,12 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
   - Với cảm ứng, con trỏ ảo đi theo vị trí thật trên host.
   - *Chế độ game* khoá chuột và gửi chuyển động tương đối, phù hợp game bắn súng.
 - **Bàn phím**: dùng scan code nên phím chạy được trong game. Gõ tiếng Việt từ bàn phím ảo (Telex/VNI) được. Có thanh phím Esc/Tab/Ctrl/Alt/Win/F1–F12/Alt+Tab/Task Manager.
-- **Clipboard** văn bản chép qua lại hai chiều.
+- **Clipboard** văn bản chép qua lại hai chiều. Từ 1.5.0: bấm Ctrl+V trên thiết bị sẽ dán nội dung clipboard *của thiết bị*; chép chữ trên máy tính thì clipboard của thiết bị tự nhận theo.
+- **Truyền file** (từ 1.5.0), ba cách:
+  - *Kéo thả vào cửa sổ TailDesk*: file/thư mục được đặt đúng chỗ con trỏ – thả lên Màn hình nền thì lưu vào Màn hình nền, thả vào cửa sổ thư mục thì dán vào thư mục đó, thả vào ứng dụng (Zalo, Outlook, Teams…) thì dán như Ctrl+V.
+  - *Copy – paste*: chép file trên thiết bị rồi bấm Ctrl+V trong cửa sổ TailDesk → file được dán vào chỗ đang mở trên máy tính. Chép (Ctrl+C) file/thư mục trên máy tính → góc màn hình thiết bị hiện khay "Máy tính vừa chép…" để tải về, hoặc kéo tên file từ khay ra màn hình/thư mục của thiết bị (Chrome trên máy tính).
+  - *Hộp thoại Truyền file* (nút trên thanh công cụ): duyệt thư mục của máy tính, gửi file/cả thư mục lên, tải file hoặc cả thư mục (nén .zip) về.
+  - Không cho truyền file khi máy tính đang khoá hoặc chưa có ai đăng nhập. Ở chế độ dịch vụ, file được đọc/ghi bằng quyền của người đang đăng nhập.
 - **Thêm màn hình phụ**: khi kết nối, chọn xem màn hình có sẵn hoặc thêm một màn hình ảo đúng độ phân giải của thiết bị. Màn hình ảo tự gỡ khi ngắt kết nối (cần mục "Màn hình ảo" trong bộ cài, dùng Parsec Virtual Display Driver).
 - **PC điều khiển PC**: TailDesk trên Windows có sẵn cửa sổ **Kết nối tới máy khác** (menu Start, biểu tượng khay hệ thống hoặc nút trong bảng điều khiển). Cửa sổ này là một phần của ứng dụng, có hồ sơ riêng, không cần mở bản web hay NAS. Bật Toàn màn hình để gửi cả phím Windows và Alt+Tab sang máy kia.
 - **Dùng làm màn hình phụ**: hiện con trỏ thật của máy tính ngay trong hình; chuột máy tính chỉ bị điều khiển khi thiết bị thật sự gửi thao tác.
@@ -151,7 +157,7 @@ scripts/         Script đóng gói
 
 ## Giới hạn hiện tại
 - Màn hình bảo mật của Windows (hộp UAC, màn hình khoá, Ctrl+Alt+Del) hiện màu đen vì TailDesk chạy trong phiên người dùng. Hãy dùng nút "Task Mgr" thay cho Ctrl+Alt+Del.
-- Chưa hỗ trợ truyền file.
+- Truyền file: trình duyệt không cho trang web đặt file vào clipboard của thiết bị, nên file chép trên máy tính được nhận qua khay tải về (không dán thẳng bằng Ctrl+V trên thiết bị). Kéo file từ cửa sổ thư mục *bên trong* hình máy tính ra ngoài cũng không làm được; dùng khay hoặc hộp thoại. Ứng dụng Android chưa nhận file kéo thả/dán từ ứng dụng khác – dùng hộp thoại Truyền file.
 - Khi gặp lỗi nhập liệu: bật “Thông số” trên thanh công cụ. Dòng “Điều khiển” cho biết kênh điều khiển có mở không, thiết bị đã gửi bao nhiêu lệnh và máy tính đã nhận bao nhiêu.
 - Màn hình ảo: mọi bước (cắm, Windows nhận, ổn định, bị rút) đều ghi trong Nhật ký hoạt động của máy tính với dòng bắt đầu bằng “Màn hình ảo:”.
 - Camera ảo dùng chuẩn DirectShow: Zoom, Chrome/Edge (Meet), Discord và OBS đều thấy. Riêng ứng dụng Camera và Teams bản mới của Windows 11 có thể không thấy.

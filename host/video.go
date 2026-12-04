@@ -9,6 +9,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -168,15 +169,26 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 		if s.Mode == "gaming" {
 			flags = "bilinear"
 		}
+		pix := "nv12"
+		if isVPX(a.Enc.Codec) { // libvpx nhận yuv420p (4:4:4 khi giữ màu chính xác với VP9, như Chrome Remote Desktop)
+			pix = "yuv420p"
+			if a.Enc.Codec == "vp9" && s.ColorAccurate {
+				pix = "yuv444p"
+			}
+		}
 		if a.Direct {
 			graph += ",hwdownload,format=bgra"
 		} else {
-			graph += fmt.Sprintf(",hwdownload,format=bgra,scale=w=%d:h=%d:flags=%s:out_color_matrix=bt709:out_range=tv,format=nv12", w, h, flags)
+			graph += fmt.Sprintf(",hwdownload,format=bgra,scale=w=%d:h=%d:flags=%s:out_color_matrix=bt709:out_range=tv,format=%s", w, h, flags, pix)
 		}
 	}
 	if testMode { // hình mẫu thay cho màn hình thật
 		args = []string{"-hide_banner", "-nostdin", "-loglevel", "warning"}
-		graph = fmt.Sprintf("testsrc2=size=%dx%d:rate=%d,realtime,format=nv12", w, h, s.FPS)
+		pix := "nv12"
+		if isVPX(a.Enc.Codec) {
+			pix = "yuv420p"
+		}
+		graph = fmt.Sprintf("testsrc2=size=%dx%d:rate=%d,realtime,format=%s", w, h, s.FPS, pix)
 	}
 	graph += "[v]"
 	args = append(args, "-filter_complex", graph, "-map", "[v]", "-c:v", a.Enc.Name)
@@ -187,8 +199,9 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 	}
 	args = append(args, "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-color_range", "tv")
 	switch s.Codec {
-	case "av1":
+	case "av1", "vp9": // gói RTP cho AV1/VP9 của FFmpeg còn ở mức "experimental"
 		args = append(args, "-strict", "experimental")
+	case "vp8":
 	default:
 		args = append(args, "-bsf:v", "dump_extra=freq=keyframe")
 	}
@@ -199,6 +212,10 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 
 // safeEncoderArgs: chỉ bitrate, GOP và tắt B-frame – tham số mà mọi encoder đều hiểu.
 func safeEncoderArgs(e Encoder, s StreamSettings) []string {
+	if isVPX(e.Codec) {
+		b := fmt.Sprintf("%dk", s.Kbps)
+		return []string{"-deadline", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-b:v", b, "-g", "10000"}
+	}
 	b := fmt.Sprintf("%dk", s.Kbps)
 	args := []string{"-b:v", b, "-maxrate", b, "-bufsize", fmt.Sprintf("%dk", s.Kbps/4+1), "-g", fmt.Sprint(s.FPS * 4), "-bf", "0"}
 	if e.Vendor == "cpu" {
@@ -219,6 +236,45 @@ func qualityCap(e Encoder, s StreamSettings) int {
 		q = q * 4
 	}
 	return q
+}
+
+// vpxArgs: thông số giống hệt bộ mã hoá VP8/VP9 của Chrome Remote Desktop (remoting/codec/webrtc_video_encoder_vpx.cc và
+// remoting/protocol/webrtc_video_encoder_wrapper.cc trong Chromium):
+//   - CBR, undershoot 100%, overshoot 15%, không bỏ khung ở encoder, không nhìn trước khung (lag 0), realtime
+//   - lượng tử hoá trong khoảng 10–50 (kMinQuantizer/kMaxQuantizer)
+//   - khung chính gần như chỉ khi trình duyệt xin (kf_max_dist 10000)
+//   - VP9: tốc độ 6 (5 khi giữ màu 4:4:4), tune screen, cyclic refresh (aq-mode 3, chính là "top-off": vùng đứng yên được
+//     làm nét dần qua các khung sau), noise sensitivity 0, row-mt, số cột tile = log2(số luồng)
+//   - VP8: profile realtime, tốc độ nhanh nhất, noise sensitivity 0
+func vpxArgs(e Encoder, s StreamSettings, threads int) []string {
+	b := fmt.Sprintf("%dk", s.Kbps)
+	args := []string{"-deadline", "realtime", "-lag-in-frames", "0", "-b:v", b, "-minrate", b, "-maxrate", b,
+		"-bufsize", fmt.Sprintf("%dk", s.Kbps), "-undershoot-pct", "100", "-overshoot-pct", "15", "-drop-threshold", "0",
+		"-qmin", "10", "-qmax", "50", "-g", "10000", "-keyint_min", "10000", "-noise-sensitivity", "0",
+		"-threads", fmt.Sprint(threads)}
+	if e.Codec == "vp9" {
+		speed := "6"
+		if s.ColorAccurate {
+			speed = "5"
+		}
+		tiles := 0
+		for 1<<(tiles+1) <= threads {
+			tiles++
+		}
+		return append(args, "-cpu-used", speed, "-tune-content", "screen", "-aq-mode", "3", "-row-mt", "1",
+			"-tile-columns", fmt.Sprint(tiles), "-frame-parallel", "0", "-error-resilient", "0")
+	}
+	return append(args, "-cpu-used", "16", "-static-thresh", "0")
+}
+
+// vpxThreads: giống GetEncoderThreadCount của Chrome Remote Desktop – theo số nhân CPU, tối đa 8 (16 khi ảnh rất rộng).
+func vpxThreads(w int) int {
+	n := runtime.NumCPU()
+	limit := 8
+	if w >= 3840 {
+		limit = 16
+	}
+	return max(1, min(n, limit))
 }
 
 func encoderArgs(e Encoder, s StreamSettings) []string {
@@ -244,6 +300,9 @@ func encoderArgs(e Encoder, s StreamSettings) []string {
 		rate = append(rate, "-qmin", fmt.Sprint(q))
 	}
 
+	if isVPX(e.Codec) {
+		return vpxArgs(e, s, vpxThreads(s.MaxW))
+	}
 	switch e.Vendor {
 	case "nvidia":
 		args := []string{"-rc", "cbr", "-bf", "0", "-delay", "0"}

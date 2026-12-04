@@ -1,11 +1,12 @@
 // TailDesk – giao diện client (web, NAS, Android, Chromebook)
 import * as api from './api.js';
-import { Session, decodableCodecs } from './session.js';
+import { Session, decodableCodecs, slowCodecs, markSlowCodec, clearSlowCodecs } from './session.js';
 import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
+import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize } from './files.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.4.3';
+const VERSION = '1.5.0';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -328,12 +329,13 @@ function installSheet() {
 // ---------- Cài đặt chung ----------
 async function settingsSheet() {
   const { list, hw } = await decodableCodecs('auto');
-  const codecLabel = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1' }[k] + (hw[k] ? ' ⚡' : ''));
+  const codecLabel = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1', vp9: 'VP9 (kiểu CRD)', vp8: 'VP8 (kiểu CRD)' }[k] + (hw[k] ? ' ⚡' : ''));
+  const slow = slowCodecs();
   await openSheet(`
     <h2>Cài đặt</h2>
     <p class="sub">Áp dụng cho lần kết nối tiếp theo. ⚡ = thiết bị này giải mã bằng phần cứng.</p>
     <div class="field"><label>Codec video</label>${seg('codec', [['auto', 'Tự động'], ...list.map(k => [k, codecLabel(k)])], settings.codec)}
-      <div class="hint">Tự động: ưu tiên H.265/AV1 nếu giải mã phần cứng, nếu không dùng H.264.</div></div>
+      <div class="hint">Tự động: ưu tiên H.265/AV1 nếu giải mã phần cứng, nếu không dùng H.264. Nếu thiết bị giải mã một codec quá chậm (vd Duet 5 giữ lại vài khung khi giải mã phần cứng) thì tự chuyển sang VP9/VP8 mã hoá kiểu Chrome Remote Desktop.${slow.length ? ` Đã ghi nhận giải mã chậm: ${slow.map(k => k.toUpperCase()).join(', ')} <button class="link" type="button" id="resetSlow">Đo lại</button>` : ''}</div></div>
     <div class="field"><label>Mục đích</label>${seg('mode', [['gaming', '🎮 Chơi game'], ['balanced', 'Cân bằng'], ['graphics', '🎨 Đồ hoạ']], settings.mode)}
       <div class="hint">Chơi game: trễ thấp nhất. Đồ hoạ: chữ và màu sắc nét hơn, trễ cao hơn một chút.</div></div>
     <div class="row2">
@@ -374,6 +376,8 @@ async function settingsSheet() {
     <div class="field" style="margin-top:12px"><label>Tên thiết bị này</label><input type="text" name="devname" value="${esc(api.deviceName())}"></div>
     <div class="sheet-actions"><button class="btn ghost" data-reset>Mặc định</button><button class="btn" data-close>Xong</button></div>`,
   (sh, close) => {
+    const rs = sh.querySelector('#resetSlow');
+    if (rs) rs.onclick = () => { clearSlowCodecs(); rs.parentElement.lastChild.remove?.(); rs.replaceWith('Đã xoá – lần kết nối sau sẽ đo lại.'); };
     bindSegs(sh, (k, v) => { settings[k] = isNaN(+v) ? v : +v; saveSettings(); if (k === 'autoKeyboard') sendKbdWatch(); });
     sh.querySelectorAll('input[type=range]').forEach(r => r.oninput = () => {
       settings[r.name] = +r.value; saveSettings();
@@ -423,7 +427,7 @@ function helpSheet() {
 }
 
 // ================= PHIÊN ĐIỀU KHIỂN =================
-let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null, pads = null;
+let session = null, input = null, keyboard = null, hello = null, wakeLock = null, tbTimer = null, pads = null, xfer = null;
 let curHost = null, curInfo = null; // máy đang kết nối và thông tin của nó
 const media = { cam: false, mic: false, facing: 'user', status: null, render: null, told: {} };
 
@@ -511,6 +515,11 @@ async function connect(h, opts = {}) {
   netDiag = null;
   const mySession = session = new Session(h, { ...settings, direct: tryDirect, audio, smooth: smoothOn(), buffer: settings.smooth === 'on', maxW, maxH, display, clientW, clientH, tab: TAB, monitor: opts.monitor ?? settings.monitor });
   setConn(`Đang kết nối tới ${inf.name}…`, 'Đang thiết lập luồng video');
+  xfer = new FileXfer(session, api.hostBase(h));
+  bindPanel(xfer, $('#xferPanel'));
+  window.__xfer = xfer; // để kiểm thử tự động
+  xfer.addEventListener('clipfiles', e => showHostClip(e.detail));
+  xfer.addEventListener('cliptext', e => hostCopiedText(e.detail));
 
   input = new InputController({
     stage: $('#stage'), viewport: $('#viewport'), video, cursorEl: $('#cursor'), hint: $('#gestureHint'), settings,
@@ -537,6 +546,13 @@ async function connect(h, opts = {}) {
   keyboard.onToggleIme = () => {
     settings.keyMode = settings.keyMode === 'host' ? 'device' : 'host'; saveSettings();
     toast(settings.keyMode === 'host' ? 'Gửi từng phím: bộ gõ trên máy tính sẽ ghép dấu. Hãy để bàn phím của thiết bị ở tiếng Anh.' : 'Gửi chữ đã gõ xong: dùng bộ gõ của thiết bị.', 4500);
+  };
+  keyboard.onPasteKey = () => {
+    if (!session) return false;
+    clearTimeout(pasteWait);
+    // Trình duyệt không tạo sự kiện dán (không có quyền, clipboard trống…) → gửi Ctrl+V như cũ để dán clipboard của máy tính.
+    pasteWait = setTimeout(() => { pasteWait = 0; pasteLate = performance.now(); session?.send(['k', 'KeyV', 1]); session?.send(['k', 'KeyV', 0]); }, 300);
+    return true;
   };
   keyboard.physical = physicalKb;
   keyboard.onPhysical = () => {
@@ -581,7 +597,7 @@ async function connect(h, opts = {}) {
   });
   session.addEventListener('shape', e => input.onShape(e.detail));
   session.addEventListener('stats', e => { session.hostStats = e.detail; });
-  session.addEventListener('clientstats', () => { renderStats(); autoAdapt(); });
+  session.addEventListener('clientstats', () => { renderStats(); decodeWatch(); autoAdapt(); });
   session.addEventListener('clip', e => onClip(e.detail));
   session.addEventListener('needunmute', () => {
     toast('Chạm vào màn hình để bật âm thanh', 4000);
@@ -708,6 +724,33 @@ function onHello(h) {
   renderStats();
 }
 
+// Giải mã chậm bất thường (vd Lenovo Duet 5: bộ giải mã phần cứng H.265/H.264 giữ lại vài khung → ~70 ms mỗi khung):
+// ghi nhận codec đó là "chậm trên thiết bị này" rồi kết nối lại bằng codec kế tiếp – thường là VP9 kiểu Chrome Remote Desktop,
+// được trình duyệt giải mã bằng phần mềm và trả khung ngay. Chỉ khi codec để Tự động.
+let dw = { sess: null, n: 0, s: [], done: false };
+async function decodeWatch() {
+  if (!session || settings.codec !== 'auto' || document.hidden || IS_DUAL) return;
+  if (dw.sess !== session) dw = { sess: session, n: 0, s: [], done: false };
+  const c = session.stats || {};
+  if (dw.done || !(c.decodeMs > 0) || !(c.fps > 5)) return;
+  if (++dw.n <= 4) return; // bỏ vài giây đầu (bộ giải mã đang khởi động)
+  dw.s.push(c.decodeMs); if (dw.s.length > 6) dw.s.shift();
+  if (dw.s.length < 6) return;
+  const med = [...dw.s].sort((x, y) => x - y)[3];
+  if (med < 25) { if (dw.n > 30) dw.done = true; return; }
+  dw.done = true;
+  const cur = hello?.codec || '';
+  markSlowCodec(cur);
+  const { list } = await decodableCodecs('auto');
+  const next = list.find(k => k !== cur && !slowCodecs().includes(k) && curInfo?.codecs?.includes(k));
+  const name = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1', vp9: 'VP9 (kiểu Chrome Remote Desktop)', vp8: 'VP8 (kiểu Chrome Remote Desktop)' }[k] || k);
+  if (!next) return toast(`Thiết bị này giải mã ${name(cur)} mất khoảng ${Math.round(med)} ms mỗi khung và không còn codec nào khác nhanh hơn.`, 7000);
+  toast(`Thiết bị này giải mã ${name(cur)} mất khoảng ${Math.round(med)} ms mỗi khung – chuyển sang ${name(next)}…`, 6000);
+  const h = curHost, o = { ...lastConn };
+  endSession();
+  setTimeout(() => connect(h, o), 500);
+}
+
 // Tự giảm tải: chỉ khi thiết bị này giải mã/hiển thị không kịp (giải mã chậm hoặc rớt khung dù mạng không mất gói).
 // Hạ dần độ phân giải (tối đa 3 bước), sau đó hạ khung hình xuống 30. Thay đổi chỉ áp dụng cho phiên này, không ghi đè cài đặt.
 let adapt = { bad: 0, steps: 0, last: 0, sess: null };
@@ -802,6 +845,9 @@ function endSession(reason) {
 }
 function doEndSession(reason) {
   if (sheetClose) closeSheet(null);
+  xfer?.stopAll(); xfer = null;
+  $('#hostClip').classList.add('hidden'); $('#dropZone').classList.add('hidden');
+  setTimeout(() => { if (!xfer) $('#xferPanel').classList.add('hidden'); }, 4000);
   if (session && !session.closed) session.close(reason);
   if (session) bc?.postMessage({ t: 'gone', tab: TAB });
   session = null;
@@ -1060,6 +1106,7 @@ $('#tbMedia').onclick = () => mediaSheet();
 $('#tbDual').onclick = () => { toggleToolbar(false); addScreen(); };
 $('#tbDualOff').onclick = () => { toggleToolbar(false); revokeScreen(); };
 $('#tbClip').onclick = () => clipSheet();
+$('#tbFiles').onclick = () => fileSheet();
 $('#btnCancelConn').onclick = () => endSession();
 
 function qualitySheet() {
@@ -1117,6 +1164,187 @@ function clipSheet() {
 async function onClip(text) {
   if (clipWaiting) { clipWaiting.value = text; clipWaiting = null; }
   try { await navigator.clipboard.writeText(text); toast('Đã chép nội dung từ máy tính vào clipboard'); } catch {}
+}
+
+// ---------- Truyền file ----------
+// 1) Thả file/thư mục vào cửa sổ → đặt đúng chỗ con trỏ trên máy tính. 2) Ctrl+V file đã chép trên thiết bị → dán vào máy tính.
+// 3) Hộp thoại Truyền file: duyệt thư mục trên máy tính, gửi lên, tải về. Chép (Ctrl+C) file trên máy tính → hiện khay để tải về
+//    hoặc kéo thẳng ra màn hình của thiết bị.
+let pasteWait = 0, pasteLate = 0;
+const filesReady = () => {
+  if (!xfer?.ready) { toast(hello && !hello.files ? 'Máy tính đang chạy TailDesk bản cũ – cập nhật lên 1.5.0 để truyền file' : 'Chưa kết nối xong, thử lại sau giây lát'); return false; }
+  return true;
+};
+const sendResult = r => { if (r) toast(r.ok ? r.msg : 'Không gửi được: ' + r.msg, 5000); };
+const sendFail = e => toast('Không gửi được: ' + e.message, 5000);
+
+// Sự kiện dán: có file → gửi lên rồi máy tính tự dán; có chữ → đồng bộ clipboard của máy tính rồi dán.
+document.addEventListener('paste', e => {
+  if (!session || !$('#sheet').classList.contains('hidden')) return;
+  const fromKey = !!pasteWait;
+  if (!fromKey && performance.now() - pasteLate < 1500) { e.preventDefault(); return; } // đã gửi Ctrl+V thay rồi
+  clearTimeout(pasteWait); pasteWait = 0;
+  e.preventDefault();
+  const files = [...(e.clipboardData?.files || [])];
+  if (files.length) {
+    if (!filesReady()) return;
+    toast(`Đang gửi ${files.length} file sang máy tính để dán…`, 2500);
+    xfer.send(filesOf(files), 'clip').then(sendResult, sendFail);
+    return;
+  }
+  const t = e.clipboardData?.getData('text/plain');
+  if (t) session.send(['clip', t]);
+  if (fromKey) { session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); }
+  else { session.send(['k', 'ControlLeft', 1]); session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); session.send(['k', 'ControlLeft', 0]); }
+}, true);
+
+// Chữ vừa chép trên máy tính → chép luôn vào clipboard của thiết bị (khi cửa sổ TailDesk đang được dùng).
+async function hostCopiedText(text) {
+  if (!document.hasFocus() || settings.clipSync === false) return;
+  try { await navigator.clipboard.writeText(text); } catch {}
+}
+
+// Thả file vào màn hình điều khiển.
+{
+  const stage = $('#stream'), zone = $('#dropZone');
+  let depth = 0;
+  const hasFiles = e => [...(e.dataTransfer?.types || [])].includes('Files') && !dragOut;
+  stage.addEventListener('dragenter', e => { if (!session || !hasFiles(e)) return; e.preventDefault(); depth++; zone.classList.remove('hidden'); });
+  stage.addEventListener('dragover', e => {
+    if (!session || !hasFiles(e)) return;
+    e.preventDefault(); e.dataTransfer.dropEffect = 'copy';
+    if (input && !input.locked) { const p = input.toNorm(e.clientX, e.clientY); input.moveAbs(p.x, p.y); } // con trỏ trên máy tính đi theo
+  });
+  stage.addEventListener('dragleave', () => { if (--depth <= 0) { depth = 0; zone.classList.add('hidden'); } });
+  stage.addEventListener('drop', e => {
+    if (!session || !hasFiles(e)) return;
+    e.preventDefault(); depth = 0; zone.classList.add('hidden');
+    if (!filesReady()) return;
+    if (input && !input.locked) { const p = input.toNorm(e.clientX, e.clientY); input.moveAbs(p.x, p.y); }
+    const list = dropEntries(e.dataTransfer);
+    list.then(async entries => {
+      if (!entries.length) return toast('Không đọc được file vừa thả');
+      await new Promise(r => setTimeout(r, 120)); // chờ con trỏ trên máy tính tới đúng chỗ thả
+      return xfer.send(entries, 'drop');
+    }).then(sendResult, sendFail);
+  });
+}
+
+// Kéo file từ TailDesk ra màn hình/thư mục của thiết bị (Chrome trên máy tính): trình duyệt tự tải file về chỗ thả.
+let dragOut = false;
+function makeDraggable(el, entry) {
+  el.draggable = true;
+  const prep = () => { if (!entry.url && !entry.urlP && xfer?.ready) entry.urlP = xfer.url(entry.path).then(u => (entry.url = u)).catch(() => {}); };
+  el.addEventListener('pointerenter', prep);
+  el.addEventListener('dragstart', e => {
+    prep();
+    if (!entry.url) { e.preventDefault(); toast('Đang chuẩn bị file, kéo lại lần nữa'); return; }
+    dragOut = true;
+    const name = entry.name + (entry.dir ? '.zip' : '');
+    e.dataTransfer.effectAllowed = 'copy';
+    e.dataTransfer.setData('DownloadURL', `application/octet-stream:${name}:${entry.url}`);
+    e.dataTransfer.setData('text/uri-list', entry.url);
+  });
+  el.addEventListener('dragend', () => { dragOut = false; });
+}
+
+// "C:\\Users\\a" → [["C:", "C:\\"], ["Users", "C:\\Users"], ["a", "C:\\Users\\a"]]
+function crumbsOf(p) {
+  if (!p) return [];
+  const sep = p.includes('\\') ? '\\' : '/', abs = p.startsWith('/');
+  let acc = abs ? '/' : '';
+  return p.split(/[\\/]+/).filter(Boolean).map((s, i) => {
+    acc = i === 0 && !abs ? s + sep : acc.endsWith(sep) ? acc + s : acc + sep + s;
+    return [s, acc];
+  });
+}
+
+const fileIcon = e => e.dir ? '📁' : /\.(png|jpe?g|gif|webp|bmp|heic)$/i.test(e.name) ? '🖼' : /\.(mp4|mkv|mov|avi|webm)$/i.test(e.name) ? '🎞' : /\.(zip|rar|7z)$/i.test(e.name) ? '🗜' : '📄';
+
+function showHostClip(files) {
+  const el = $('#hostClip');
+  if (!files?.length) return el.classList.add('hidden');
+  el.innerHTML = `<header><b>Máy tính vừa chép ${files.length > 1 ? files.length + ' mục' : '1 mục'}</b>
+      ${files.length > 1 ? '<button class="mini-btn" data-all>Tải tất cả</button>' : ''}<button class="xf-x" data-close title="Ẩn">✕</button></header>
+    <div class="hc-files">${files.slice(0, 8).map((f, i) => `<div class="hc-file" data-i="${i}"><span>${fileIcon(f)} ${esc(f.name)}</span><small>${f.dir ? 'thư mục → .zip' : fmtSize(f.size)}</small><button class="mini-btn" data-get="${i}">Tải về</button></div>`).join('')}</div>
+    ${files.length > 8 ? `<div class="hc-note">và ${files.length - 8} mục khác (bấm Tải tất cả)</div>` : ''}
+    <div class="hc-note">${window.TailDeskNative ? 'File được lưu vào thư mục Tải xuống.' : 'Bấm Tải về, hoặc kéo tên file ra màn hình/thư mục của thiết bị này.'}</div>`;
+  el.classList.remove('hidden');
+  el.querySelectorAll('.hc-file').forEach(r => { if (!window.TailDeskNative) makeDraggable(r, files[+r.dataset.i]); });
+  const get = f => xfer?.download(f).then(it => toast(`${it.name}: ${it.msg}`), e => e.message !== 'Đã huỷ' && toast('Không tải được: ' + e.message, 5000));
+  el.onclick = e => {
+    if (e.target.closest('[data-close]')) return el.classList.add('hidden');
+    const g = e.target.closest('[data-get]');
+    if (g) { if (filesReady()) get(files[+g.dataset.get]); return; }
+    if (e.target.closest('[data-all]') && filesReady()) { files.forEach(get); el.classList.add('hidden'); }
+  };
+  clearTimeout(showHostClip.t);
+  showHostClip.t = setTimeout(() => { if (!el.matches(':hover')) el.classList.add('hidden'); }, 30000);
+}
+
+function fileSheet() {
+  toggleToolbar(false);
+  if (!filesReady()) return;
+  const key = 'td.fileDir.' + (curHost ? hostKey(curHost) : '');
+  let cur = api.LS.get(key, '');
+  openSheet(`
+    <h2>Truyền file</h2>
+    <p class="sub">Gửi file lên thư mục đang mở trên máy tính, hoặc tải file/thư mục (nén .zip) về thiết bị này. Có thể thả file vào danh sách để gửi.</p>
+    <div class="fx-crumbs" id="fxCrumbs"></div>
+    <div class="fx-list" id="fxList"><div class="fx-empty">Đang tải…</div></div>
+    <input type="file" id="fxPick" multiple hidden><input type="file" id="fxPickDir" webkitdirectory multiple hidden>
+    <div class="sheet-actions" style="margin-top:10px">
+      <button class="btn subtle" data-up>⬆ Gửi file vào đây</button>
+      <button class="btn subtle mouse-only" data-updir>⬆ Gửi cả thư mục</button>
+      <button class="btn ghost" data-close>Đóng</button>
+    </div>`,
+  (sh, close) => {
+    const list = sh.querySelector('#fxList'), crumbs = sh.querySelector('#fxCrumbs');
+    const load = async path => {
+      list.innerHTML = '<div class="fx-empty">Đang tải…</div>';
+      let r;
+      try { r = await xfer.list(path); } catch (e) {
+        if (path) { cur = ''; api.LS.set(key, ''); return load(''); }
+        list.innerHTML = `<div class="fx-empty">${esc(e.message)}</div>`; return;
+      }
+      cur = r.path; api.LS.set(key, cur);
+      crumbs.innerHTML = `<button data-p="">Máy tính</button>` + crumbsOf(cur).map(([n, p]) => `<span>›</span><button data-p="${esc(p)}">${esc(n)}</button>`).join('');
+      const ents = r.entries || [];
+      list.innerHTML = ents.length ? ents.map((e, i) => `<div class="fx-row ${e.dir ? 'dir' : ''}" data-i="${i}">
+          <span class="fx-i">${fileIcon(e)}</span><span class="fx-n" ${e.dir ? `data-open="${i}"` : ''} title="${esc(e.path)}">${esc(e.name)}</span>
+          <small>${e.dir ? '' : fmtSize(e.size)}</small>${cur ? `<button class="mini-btn" data-dl="${i}" title="${e.dir ? 'Tải cả thư mục (nén .zip)' : 'Tải về'}">⬇</button>` : ''}</div>`).join('')
+        : '<div class="fx-empty">Thư mục trống</div>';
+      list.querySelectorAll('.fx-row').forEach(row => { if (cur && !window.TailDeskNative) makeDraggable(row, ents[+row.dataset.i]); });
+      list.onclick = e => {
+        const o = e.target.closest('[data-open]'); if (o) return load(ents[+o.dataset.open].path);
+        const d = e.target.closest('[data-dl]');
+        if (d) xfer.download(ents[+d.dataset.dl]).then(it => toast(`${it.name}: ${it.msg}`), e => e.message !== 'Đã huỷ' && toast('Không tải được: ' + e.message, 5000));
+      };
+      list.ondblclick = e => { const row = e.target.closest('.fx-row.dir'); if (row) load(ents[+row.dataset.i].path); };
+      sh.querySelector('[data-up]').disabled = sh.querySelector('[data-updir]').disabled = !cur;
+    };
+    crumbs.onclick = e => { const b = e.target.closest('[data-p]'); if (b) load(b.dataset.p); };
+    const upload = entries => {
+      if (!cur) return toast('Mở một thư mục trên máy tính trước');
+      if (!entries.length) return;
+      const dir = cur;
+      xfer.send(entries, 'dir', dir).then(r => { sendResult(r); if (sheetClose && cur === dir) load(dir); }, sendFail);
+    };
+    const pick = sh.querySelector('#fxPick'), pickDir = sh.querySelector('#fxPickDir');
+    sh.querySelector('[data-up]').onclick = () => pick.click();
+    sh.querySelector('[data-updir]').onclick = () => pickDir.click();
+    pick.onchange = () => { upload(filesOf(pick.files)); pick.value = ''; };
+    pickDir.onchange = () => { upload(filesOf(pickDir.files)); pickDir.value = ''; };
+    list.addEventListener('dragover', e => { if (dragOut || ![...e.dataTransfer.types].includes('Files')) return; e.preventDefault(); e.stopPropagation(); list.classList.add('drag'); });
+    list.addEventListener('dragleave', () => list.classList.remove('drag'));
+    list.addEventListener('drop', e => {
+      if (dragOut || ![...e.dataTransfer.types].includes('Files')) return;
+      e.preventDefault(); e.stopPropagation(); list.classList.remove('drag');
+      dropEntries(e.dataTransfer).then(upload);
+    });
+    sh.querySelector('[data-close]').onclick = () => close();
+    load(cur);
+  });
 }
 
 // ---------- Toàn màn hình, giữ màn hình sáng ----------

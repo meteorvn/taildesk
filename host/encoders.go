@@ -18,7 +18,7 @@ import (
 // Encoder là một bộ mã hoá FFmpeg chạy được trên máy này.
 type Encoder struct {
 	Name   string `json:"name"`   // ví dụ hevc_nvenc
-	Codec  string `json:"codec"`  // h264 | h265 | av1
+	Codec  string `json:"codec"`  // h264 | h265 | av1 | vp9 | vp8
 	Vendor string `json:"vendor"` // nvidia | intel | amd | cpu
 }
 
@@ -27,7 +27,13 @@ var encoderCandidates = []Encoder{
 	{"av1_qsv", "av1", "intel"}, {"hevc_qsv", "h265", "intel"}, {"h264_qsv", "h264", "intel"},
 	{"av1_amf", "av1", "amd"}, {"hevc_amf", "h265", "amd"}, {"h264_amf", "h264", "amd"},
 	{"libx264", "h264", "cpu"},
+	// Kiểu Chrome Remote Desktop: VP9/VP8 mã hoá bằng CPU (libvpx). Trình duyệt thường giải mã hai codec này bằng phần mềm,
+	// trả khung ngay – tránh được bộ giải mã phần cứng giữ lại vài khung trên một số máy ARM (vd Lenovo Duet 5).
+	{"libvpx-vp9", "vp9", "cpu"}, {"libvpx", "vp8", "cpu"},
 }
+
+// isVPX: codec chạy theo kiểu Chrome Remote Desktop.
+func isVPX(codec string) bool { return codec == "vp9" || codec == "vp8" }
 
 // findFFmpeg tìm ffmpeg.exe: cài đặt riêng → cạnh file chạy → PATH.
 func findFFmpeg(cfgPath string) string {
@@ -102,9 +108,16 @@ func probeEncoders(ff string, logf func(string, ...any)) []Encoder {
 			if e.Vendor == "intel" {
 				args = append(args, "-init_hw_device", "qsv=qs")
 			}
+			pix := "nv12"
+			if isVPX(e.Codec) {
+				pix = "yuv420p"
+			}
 			args = append(args, "-f", "lavfi", "-i", "color=c=gray:s=640x360:r=30", "-frames:v", "5",
-				"-vf", "format=nv12", "-c:v", e.Name, "-b:v", "2M")
-			if e.Codec == "av1" {
+				"-vf", "format="+pix, "-c:v", e.Name, "-b:v", "2M")
+			if isVPX(e.Codec) {
+				args = append(args, "-deadline", "realtime", "-cpu-used", "8")
+			}
+			if e.Codec == "av1" || e.Codec == "vp9" {
 				args = append(args, "-strict", "experimental")
 			}
 			args = append(args, "-f", "rtp", fmt.Sprintf("rtp://127.0.0.1:%d?pkt_size=1100", port))
@@ -155,7 +168,7 @@ func firstLine(s string) string {
 func codecsAvailable(encs []Encoder) []string {
 	seen := map[string]bool{}
 	var out []string
-	for _, want := range []string{"h265", "av1", "h264"} {
+	for _, want := range []string{"h265", "av1", "h264", "vp9", "vp8"} {
 		for _, e := range encs {
 			if e.Codec == want && !seen[want] {
 				seen[want] = true

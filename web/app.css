@@ -182,3 +182,38 @@ body.touch:not(.has-mouse) .mouse-only { display: none; }
 body.lite *, body.lite *::before, body.lite *::after { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; transition: none !important; animation-duration: .01ms !important; }
 body.lite .toolbar, body.lite .toast, body.lite .float-btn { box-shadow: none !important; }
 body.lite .backdrop { background: #000b; }
+
+/* ---------- Truyền file ---------- */
+.drop-zone { position: absolute; inset: 12px; border: 2px dashed var(--accent); border-radius: 18px; background: #0b0f17b8; display: grid; place-items: center; z-index: 40; pointer-events: none; text-align: center; }
+.drop-zone b { display: block; font-size: 20px; margin-bottom: 6px; }
+.drop-zone small { color: var(--muted); max-width: 420px; display: block; padding: 0 16px; }
+.xfer-panel { position: absolute; left: 12px; bottom: 12px; width: min(340px, calc(100% - 24px)); z-index: 45; display: flex; flex-direction: column; gap: 6px; }
+.xf-item { background: #111827ee; border: 1px solid var(--line); border-radius: 12px; padding: 8px 10px; font-size: 12.5px; box-shadow: 0 6px 18px #0006; }
+.xf-row { display: flex; align-items: center; gap: 8px; }
+.xf-name { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.xf-dir { color: var(--accent); }
+.xf-x { background: none; border: 0; color: var(--muted); cursor: pointer; font-size: 14px; padding: 0 2px; }
+.xf-bar { height: 4px; background: #263149; border-radius: 3px; margin: 6px 0 4px; overflow: hidden; }
+.xf-bar i { display: block; height: 100%; background: var(--accent); transition: width .2s; }
+.xf-item.ok .xf-bar i { background: var(--accent2); }
+.xf-item.err .xf-bar i { background: #f87171; }
+.xf-item.err .xf-st { color: #fca5a5; }
+.xf-st { color: var(--muted); font-size: 11.5px; }
+.host-clip { position: absolute; right: 12px; bottom: 12px; width: min(360px, calc(100% - 24px)); z-index: 45; background: #111827f2; border: 1px solid var(--line); border-radius: 14px; padding: 10px 12px; font-size: 13px; box-shadow: 0 8px 24px #0007; }
+.host-clip header { display: flex; align-items: center; gap: 8px; margin-bottom: 6px; }
+.host-clip header b { flex: 1; }
+.host-clip .hc-note { color: var(--muted); font-size: 11.5px; margin-top: 6px; }
+.hc-file, .fx-row { display: flex; align-items: center; gap: 8px; padding: 6px 4px; border-radius: 8px; }
+.hc-file[draggable=true], .fx-row[draggable=true] { cursor: grab; }
+.hc-file:hover, .fx-row:hover { background: #1b2436; }
+.hc-file span, .fx-row .fx-n { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hc-file small, .fx-row small { color: var(--muted); white-space: nowrap; }
+.mini-btn { background: #1b2436; border: 1px solid var(--line); color: var(--text); border-radius: 8px; padding: 4px 9px; font-size: 12px; cursor: pointer; }
+.mini-btn:hover { border-color: var(--accent); }
+.fx-crumbs { display: flex; flex-wrap: wrap; gap: 4px; align-items: center; font-size: 12.5px; margin-bottom: 8px; }
+.fx-crumbs button { background: none; border: 0; color: var(--accent); cursor: pointer; padding: 2px 4px; font: inherit; }
+.fx-list { max-height: min(48vh, 420px); overflow: auto; border: 1px solid var(--line); border-radius: 12px; padding: 4px; }
+.fx-list.drag { border-color: var(--accent); background: #4f8cff14; }
+.fx-row .fx-i { width: 20px; text-align: center; }
+.fx-row.dir .fx-n { cursor: pointer; }
+.fx-empty { color: var(--muted); padding: 18px; text-align: center; font-size: 13px; }

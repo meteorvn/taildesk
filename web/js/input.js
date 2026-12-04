@@ -689,6 +689,9 @@ export class KeyboardController {
   keydown(e) {
     if (this.isSheetOpen()) return;
     if (e.ctrlKey && e.altKey && e.shiftKey && this.shortcuts[e.code]) { e.preventDefault(); this.shortcuts[e.code](); return; }
+    // Ctrl+V: không chặn, để trình duyệt tạo sự kiện "dán" kèm nội dung clipboard của thiết bị (file hoặc chữ).
+    // Ứng dụng xử lý sự kiện đó rồi mới gửi phím V sang máy tính (xem onPasteKey trong app.js).
+    if (e.code === 'KeyV' && e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey && !e.repeat && this.onPasteKey?.()) return;
     // Bàn phím ảo Android gửi keyCode 229/'Unidentified' → để ô nhập xử lý (hỗ trợ gõ tiếng Việt).
     if (e.isComposing || e.keyCode === 229 || !e.code || e.key === 'Unidentified') return;
     e.preventDefault();

@@ -2,7 +2,7 @@
 # Đóng gói TailDesk Web cho NAS: dist/TailDesk-NAS-Docker-<phiên bản>.zip
 set -euo pipefail
 cd "$(dirname "$0")/.."
-VER="${TAILDESK_VERSION:-1.4.3}"
+VER="${TAILDESK_VERSION:-1.5.0}"
 OUT="$PWD/dist"; mkdir -p "$OUT"
 TMP="$(mktemp -d)"; D="$TMP/taildesk-web"
 mkdir -p "$D/app/web" "$D/data"

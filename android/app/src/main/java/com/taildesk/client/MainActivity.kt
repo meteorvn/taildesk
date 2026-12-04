@@ -6,6 +6,16 @@ import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.os.Build
 import android.os.Bundle
+import android.os.Environment
+import android.content.ContentValues
+import android.content.Intent
+import android.net.Uri
+import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.ValueCallback
+import java.io.File
+import java.io.FileOutputStream
+import java.io.OutputStream
 import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.MotionEvent
@@ -61,6 +71,24 @@ class MainActivity : ComponentActivity() {
         }
         if (ok.isEmpty()) req.deny() else req.grant(ok.toTypedArray())
     }
+
+    // Hộp thoại chọn file của Android cho nút "Gửi file" trong trang (truyền file sang máy tính).
+    private var fileCallback: ValueCallback<Array<Uri>>? = null
+    private val fileLauncher = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { r ->
+        val out = mutableListOf<Uri>()
+        if (r.resultCode == RESULT_OK) {
+            val clip = r.data?.clipData
+            if (clip != null) for (i in 0 until clip.itemCount) out += clip.getItemAt(i).uri
+            else r.data?.data?.let { out += it }
+        }
+        fileCallback?.onReceiveValue(out.toTypedArray())
+        fileCallback = null
+    }
+
+    // File tải về từ máy tính: ghi vào Tải xuống/TailDesk (Android 10+), hoặc thư mục Tải xuống riêng của ứng dụng.
+    private class SaveJob(val out: OutputStream, val uri: Uri?, val file: File?, val label: String)
+    private val saves = HashMap<String, SaveJob>()
+    private var saveSeq = 0
 
     private fun has(p: String) = ContextCompat.checkSelfPermission(this, p) == PackageManager.PERMISSION_GRANTED
     private var captured = false
@@ -131,6 +159,17 @@ class MainActivity : ComponentActivity() {
                 loader.shouldInterceptRequest(request.url)
         }
         web.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
+                fileCallback?.onReceiveValue(null)
+                fileCallback = cb
+                val i = Intent(Intent.ACTION_GET_CONTENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                    putExtra(Intent.EXTRA_ALLOW_MULTIPLE, params.mode == FileChooserParams.MODE_OPEN_MULTIPLE)
+                }
+                return try { fileLauncher.launch(Intent.createChooser(i, "Chọn file gửi sang máy tính")); true }
+                catch (_: Exception) { fileCallback = null; false }
+            }
             override fun onPermissionRequest(request: PermissionRequest) {
                 runOnUiThread {
                     val need = mutableListOf<String>()
@@ -281,6 +320,49 @@ class MainActivity : ComponentActivity() {
         @JavascriptInterface fun hideKeyboard() = runOnUiThread {
             val imm = getSystemService(Context.INPUT_METHOD_SERVICE) as InputMethodManager
             imm.hideSoftInputFromWindow(web.windowToken, 0)
+        }
+        /** Bắt đầu lưu một file tải về. Trả về mã để ghi tiếp, rỗng nếu không lưu được. */
+        @JavascriptInterface fun saveBegin(name: String): String = synchronized(saves) {
+            val safe = name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "file" }
+            try {
+                val job = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, safe)
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/TailDesk")
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
+                    val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return ""
+                    SaveJob(contentResolver.openOutputStream(uri) ?: return "", uri, null, "Tải xuống/TailDesk/$safe")
+                } else {
+                    val dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: filesDir
+                    var f = File(dir, safe); var n = 2
+                    while (f.exists()) { f = File(dir, safe.substringBeforeLast('.') + " ($n)" + (if ('.' in safe) "." + safe.substringAfterLast('.') else "")); n++ }
+                    SaveJob(FileOutputStream(f), null, f, f.absolutePath)
+                }
+                val id = "s" + (++saveSeq)
+                saves[id] = job
+                id
+            } catch (_: Exception) { "" }
+        }
+        @JavascriptInterface fun saveChunk(id: String, b64: String): Boolean {
+            val job = synchronized(saves) { saves[id] } ?: return false
+            return try { job.out.write(Base64.decode(b64, Base64.DEFAULT)); true } catch (_: Exception) { false }
+        }
+        /** Xong: trả về nơi đã lưu (rỗng nếu lỗi). */
+        @JavascriptInterface fun saveEnd(id: String): String {
+            val job = synchronized(saves) { saves.remove(id) } ?: return ""
+            return try {
+                job.out.close()
+                if (job.uri != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    contentResolver.update(job.uri, ContentValues().apply { put(MediaStore.MediaColumns.IS_PENDING, 0) }, null, null)
+                }
+                job.label
+            } catch (_: Exception) { "" }
+        }
+        @JavascriptInterface fun saveAbort(id: String) {
+            val job = synchronized(saves) { saves.remove(id) } ?: return
+            try { job.out.close() } catch (_: Exception) {}
+            try { job.uri?.let { contentResolver.delete(it, null, null) }; job.file?.delete() } catch (_: Exception) {}
         }
         @JavascriptInterface fun platform(): String =
             if (packageManager.hasSystemFeature("org.chromium.arc") || packageManager.hasSystemFeature("org.chromium.arc.device_management")) "chromeos" else "android"

@@ -2,14 +2,18 @@
 import { call } from './api.js';
 
 const STUN = ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'];
-const MIME = { h264: 'video/H264', h265: 'video/H265', av1: 'video/AV1' };
+const MIME = { h264: 'video/H264', h265: 'video/H265', av1: 'video/AV1', vp9: 'video/VP9', vp8: 'video/VP8' };
+// Codec đã đo thấy giải mã chậm trên thiết bị này (vd bộ giải mã phần cứng giữ lại vài khung) → xếp xuống cuối khi Tự động.
+export const slowCodecs = () => { try { return JSON.parse(localStorage.getItem('td.slowDec') || '[]'); } catch { return []; } };
+export const markSlowCodec = k => { const s = new Set(slowCodecs()); s.add(k); try { localStorage.setItem('td.slowDec', JSON.stringify([...s])); } catch {} };
+export const clearSlowCodecs = () => { try { localStorage.removeItem('td.slowDec'); } catch {} };
 
 // Liệt kê codec trình duyệt giải mã được, ưu tiên codec có giải mã phần cứng (tiết kiệm pin, trễ thấp).
 export async function decodableCodecs(pref = 'auto') {
   const caps = (window.RTCRtpReceiver?.getCapabilities?.('video')?.codecs || []).map(c => c.mimeType.toLowerCase());
   const has = k => caps.includes(MIME[k].toLowerCase());
   const hw = {};
-  for (const k of ['h265', 'av1', 'h264']) {
+  for (const k of ['h265', 'av1', 'h264', 'vp9', 'vp8']) {
     if (!has(k)) continue;
     hw[k] = false;
     try {
@@ -20,7 +24,12 @@ export async function decodableCodecs(pref = 'auto') {
   const avail = Object.keys(hw);
   let order;
   if (pref !== 'auto' && avail.includes(pref)) order = [pref, ...avail.filter(k => k !== pref)];
-  else order = [...avail.filter(k => hw[k] && k !== 'av1'), ...avail.filter(k => hw[k] && k === 'av1'), 'h264', 'h265', 'av1'];
+  else {
+    // Tự động: codec giải mã phần cứng trước (trừ VP9/VP8 – chế độ kiểu Chrome Remote Desktop chỉ dùng khi cần), rồi H.264…
+    order = [...avail.filter(k => hw[k] && !['av1', 'vp9', 'vp8'].includes(k)), ...avail.filter(k => hw[k] && k === 'av1'), 'h264', 'h265', 'av1', 'vp9', 'vp8'];
+    const slow = slowCodecs();
+    order = [...order.filter(k => !slow.includes(k)), ...order.filter(k => slow.includes(k))];
+  }
   return { list: [...new Set(order)].filter(k => avail.includes(k)), hw };
 }
 
@@ -68,6 +77,16 @@ export class Session extends EventTarget {
     dc.onopen = () => { this.emit('open'); this.send(['hi']); };
     // Kênh nhanh cho lệnh di chuột: không thứ tự, không gửi lại → không bao giờ đứng chờ một gói bị mất.
     try { this.fast = pc.createDataChannel('fast', { ordered: false, maxRetransmits: 0 }); } catch {}
+    // Kênh truyền file: có thứ tự, không mất gói, tách riêng để file lớn không làm chậm phím/chuột.
+    try {
+      const fdc = this.filedc = pc.createDataChannel('file', { ordered: true });
+      fdc.binaryType = 'arraybuffer';
+      fdc.bufferedAmountLowThreshold = 1 << 20;
+      fdc.onmessage = e => {
+        if (typeof e.data === 'string') { try { this.emit('filemsg', JSON.parse(e.data)); } catch {} }
+        else this.onFileChunk?.(e.data);
+      };
+    } catch {}
 
     pc.ontrack = e => {
       this.receivers = [...(this.receivers || []), e.receiver];
@@ -92,7 +111,7 @@ export class Session extends EventTarget {
 
     // Ưu tiên codec theo lựa chọn.
     const { list } = await decodableCodecs(this.settings.codec);
-    if (!list.length) throw new Error('Trình duyệt này không giải mã được H.264/H.265/AV1 qua WebRTC.');
+    if (!list.length) throw new Error('Trình duyệt này không giải mã được H.264/H.265/AV1/VP9 qua WebRTC.');
     try {
       const all = RTCRtpReceiver.getCapabilities('video').codecs;
       const want = list.map(k => MIME[k].toLowerCase());

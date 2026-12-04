@@ -75,6 +75,9 @@ type Session struct {
 	path, relay string      // loại đường truyền tới thiết bị (netpath.go)
 	fastSeq     float64     // số thứ tự lệnh di chuột mới nhất đã nhận trên kênh nhanh
 	shaper      *testShaper // chỉ có khi chạy thử: giả lập đường truyền hẹp
+	vp9         *vp9Fixer   // sửa cờ khung chính/phụ thuộc trong gói VP9 của FFmpeg
+	files       *fileXfer   // kênh truyền file (files.go)
+	lastClip    clipText    // chữ gần nhất đã đồng bộ giữa hai bên (tránh gửi qua gửi lại)
 	pads        *platform.Gamepads
 	padErr      bool
 	stats       SessionStats
@@ -134,6 +137,14 @@ func (a *App) newAPI(codec string, direct bool) (*webrtc.API, error) {
 		}
 	case "av1":
 		if err := reg("video/AV1", ""); err != nil {
+			return nil, err
+		}
+	case "vp9":
+		if err := reg(webrtc.MimeTypeVP9, "profile-id=0"); err != nil {
+			return nil, err
+		}
+	case "vp8":
+		if err := reg(webrtc.MimeTypeVP8, ""); err != nil {
 			return nil, err
 		}
 	}
@@ -258,6 +269,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	if testMode {
 		sess.shaper = newTestShaper(func(p *rtp.Packet) { sess.video.WriteRTP(p) })
 	}
+	if s.Codec == "vp9" {
+		sess.vp9 = &vp9Fixer{}
+	}
 	fail := func(err error) (*Session, *webrtc.SessionDescription, error) {
 		sess.Close("lỗi khởi tạo")
 		return nil, nil, err
@@ -266,7 +280,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		sess.addVirtualDisplay(s.Display == "only")
 	}
 
-	mime := map[string]string{"h264": webrtc.MimeTypeH264, "h265": "video/H265", "av1": "video/AV1"}[s.Codec]
+	mime := map[string]string{"h264": webrtc.MimeTypeH264, "h265": "video/H265", "av1": "video/AV1", "vp9": webrtc.MimeTypeVP9, "vp8": webrtc.MimeTypeVP8}[s.Codec]
 	sess.video, err = webrtc.NewTrackLocalStaticRTP(webrtc.RTPCodecCapability{MimeType: mime, ClockRate: 90000}, "video", "taildesk-video")
 	if err != nil {
 		return fail(err)
@@ -302,6 +316,10 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		// thay vì cả kênh điều khiển phải đứng chờ gói đó được gửi lại (kéo trễ chuột lên hàng trăm ms khi mạng rớt gói).
 		if dc.Label() == "fast" {
 			dc.OnMessage(func(m webrtc.DataChannelMessage) { sess.handle(m.Data) })
+			return
+		}
+		if dc.Label() == "file" {
+			sess.attachFileChannel(dc)
 			return
 		}
 		if dc.Label() != "input" {
@@ -382,6 +400,9 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		if id := sess.playoutID.Load(); id > 0 && id < 15 {
 			p.SetExtension(uint8(id), []byte{0, 0, 0}) // min = max = 0 ms
 		}
+		if sess.vp9 != nil {
+			sess.vp9.fix(p)
+		}
 		if sess.shaper != nil {
 			sess.shaper.push(p)
 			return
@@ -423,6 +444,15 @@ func (s *Session) effective() StreamSettings {
 	}
 	set.Kbps = min(set.Kbps, s.abr.target)
 	set.exact = true
+	if isVPX(set.Codec) {
+		// Như Chrome Remote Desktop: giữ nguyên độ phân giải và số khung hình, chỉ đổi bitrate (encoder tự tăng lượng tử
+		// hoá tới 50 khi thiếu bit). VP8 có mức sàn 2500 kbps cho mỗi megapixel.
+		if set.Codec == "vp8" {
+			w, h, _ := targetSize(s.mon, s.settings)
+			set.Kbps = max(set.Kbps, min(s.settings.Kbps, 2500*w*h/1_000_000))
+		}
+		return set
+	}
 	if set.Kbps < 2500 && set.FPS > 30 {
 		set.FPS = 30
 	}
@@ -545,7 +575,11 @@ func (s *Session) readRTCP(sender *webrtc.RTPSender) {
 			case *rtcp.PictureLossIndication, *rtcp.FullIntraRequest:
 				// Encoder tự phát khung hình chính mỗi 4 giây. Khởi động lại mất khoảng 0,5–1 giây,
 				// nên chỉ làm khi khung hình chính kế tiếp còn xa hơn 1,2 giây.
-				const gop = 4 * time.Second
+				// Kiểu Chrome Remote Desktop (VP8/VP9) không phát khung chính định kỳ: luôn đáp ứng yêu cầu (tối đa 1 lần/1,5 giây).
+				gop := 4 * time.Second
+				if isVPX(s.settings.Codec) {
+					gop = 1000 * time.Hour
+				}
 				s.mu.Lock()
 				since := time.Since(s.lastIDR)
 				due := s.videoUp.Load() && since > 1500*time.Millisecond && gop-since%gop > 1200*time.Millisecond
@@ -642,7 +676,7 @@ func (s *Session) sendMonitors() {
 		"nowKbps": eff.Kbps, "nowFps": eff.FPS, "abr": s.abr.on, "path": s.path, "relay": s.relay,
 		"mode": s.settings.Mode, "pen": platform.PenSupported(), "touch": platform.PenSupported(), "host": s.app.cfg.Get().Name,
 		"caps": mediaCaps(), "audioOut": s.settings.AudioOut, "priv": platform.IntegrityNote(),
-		"vdMax": vdMax, "vdCount": vdCount, "virtual": s.vdisplay != nil,
+		"vdMax": vdMax, "vdCount": vdCount, "virtual": s.vdisplay != nil, "files": 1,
 	}
 	s.mu.Unlock()
 	s.send("hello", info)
@@ -896,6 +930,7 @@ func (s *Session) handle(data []byte) {
 		}()
 	case "clip": // client gửi clipboard sang host
 		txt, _ := arg(1).(string)
+		s.lastClip.Store(txt)
 		platform.SetClipboard(txt)
 	case "clipget": // client lấy clipboard của host
 		s.send("clip", platform.GetClipboard())

@@ -70,12 +70,19 @@ func VirtualScreen() (int, int, int, int) { return 0, 0, 1920, 1080 }
 
 type Injector struct{}
 
-func NewInjector() *Injector             { return &Injector{} }
-func (*Injector) MoveAbs(int, int)       {}
-func (*Injector) MoveRel(int, int)       {}
-func (*Injector) Button(int, bool)       {}
-func (*Injector) Wheel(int, int)         {}
-func (*Injector) KeyCode(string, bool)   {}
+func NewInjector() *Injector       { return &Injector{} }
+func (*Injector) MoveAbs(int, int) {}
+func (*Injector) MoveRel(int, int) {}
+func (*Injector) Button(int, bool) {}
+func (*Injector) Wheel(int, int)   {}
+func (*Injector) KeyCode(code string, down bool) { // chạy thử: ghi lại phím để kiểm tra (keys.log)
+	if testDir() != "" {
+		if f, err := os.OpenFile(filepath.Join(testDir(), "keys.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintf(f, "%s %v\n", code, down)
+			f.Close()
+		}
+	}
+}
 func (*Injector) Key(Key, bool)          {}
 func (*Injector) Text(string)            {}
 func (*Injector) ReleaseAll()            {}
@@ -84,8 +91,6 @@ func (*Injector) Touch(TouchEvent) bool  { return false }
 func (*Injector) TouchError() string     { return "chỉ hỗ trợ Windows" }
 func (*Injector) Pen(PenEvent) bool      { return false }
 func PenSupported() bool                 { return false }
-func SetClipboard(string) bool           { return false }
-func GetClipboard() string               { return "" }
 func GetCursor() CursorState             { return CursorState{Visible: true} }
 func GetCursorShape(uintptr) CursorShape { return CursorShape{CSS: "default"} }
 
