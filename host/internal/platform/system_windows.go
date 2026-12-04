@@ -215,7 +215,7 @@ func StartSystemInSession(exe string, args []string, appdata string) (windows.Ha
 		envTok = dup
 		args = append(append([]string{}, args...), "-notray", "-appdata", appdata)
 	}
-	pi, err := createAs(dup, envTok, exe, args)
+	pi, err := createAs(dup, envTok, exe, args, true)
 	if err != nil {
 		return 0, sess, err
 	}
@@ -251,7 +251,8 @@ func KillOtherInstances() int {
 	return n
 }
 
-func createAs(tok, envTok windows.Token, exe string, args []string) (*windows.ProcessInformation, error) {
+// quiet: chạy nền (dịch vụ khởi động TailDesk) → không để Windows hiện con trỏ "đang mở ứng dụng".
+func createAs(tok, envTok windows.Token, exe string, args []string, quiet bool) (*windows.ProcessInformation, error) {
 	var env *uint16
 	flags := uint32(windows.CREATE_UNICODE_ENVIRONMENT | windows.CREATE_NEW_PROCESS_GROUP)
 	if err := windows.CreateEnvironmentBlock(&env, envTok, false); err != nil {
@@ -261,6 +262,9 @@ func createAs(tok, envTok windows.Token, exe string, args []string) (*windows.Pr
 	}
 	desk, _ := windows.UTF16PtrFromString(`winsta0\default`)
 	si := windows.StartupInfo{Desktop: desk}
+	if quiet {
+		si.Flags |= startfForceOffFeedback
+	}
 	si.Cb = uint32(unsafe.Sizeof(si))
 	var pi windows.ProcessInformation
 	exeP, _ := windows.UTF16PtrFromString(exe)
@@ -278,7 +282,7 @@ func RunAsSessionUser(exe string, args ...string) error {
 		return err
 	}
 	defer tok.Close()
-	pi, err := createAs(tok, tok, exe, args)
+	pi, err := createAs(tok, tok, exe, args, false)
 	if err != nil {
 		return err
 	}

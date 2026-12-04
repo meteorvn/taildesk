@@ -21,7 +21,9 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
   - Chế độ **Đồ hoạ**: preset chất lượng cao, dùng AQ, cho phép khung I lớn để chữ và nét mảnh sắc hơn.
   - Màu được gắn chuẩn BT.709. Tuỳ chọn **Màu chuẩn xác tuyệt đối** đổi màu bằng CPU theo đúng ma trận BT.709.
   - Tự chọn codec theo khả năng của từng thiết bị: ưu tiên codec mà thiết bị giải mã được bằng phần cứng (⚡).
-  - **VP9/VP8 kiểu Chrome Remote Desktop** (từ 1.5.0): mã hoá bằng CPU (libvpx) với đúng các thông số CRD dùng – bitrate cố định, lượng tử 10–50, chế độ nội dung màn hình, làm mới dần thay cho khung hình chính định kỳ, VP9 tốc độ 6. Thiết bị giải mã bằng phần mềm nên tránh được độ trễ của bộ giải mã phần cứng trên một số máy (vd Chromebook Snapdragon). Ở chế độ Tự động, nếu thiết bị giải mã H.264/H.265 chậm (≥ 25 ms/khung) TailDesk tự ghi nhớ và chuyển sang codec khác; nút "Đo lại" trong Chất lượng xoá ghi nhớ này.
+  - **AV1/VP9/VP8 kiểu Chrome Remote Desktop** (VP9/VP8 từ 1.5.0, AV1 từ 1.5.1): mã hoá bằng CPU (libaom, libvpx) với đúng các thông số CRD dùng – bitrate cố định, lượng tử 10–50, chế độ nội dung màn hình, không phát khung hình chính định kỳ. AV1 có công cụ riêng cho màn hình (bảng màu) nên chữ nét ngay từ khung đầu và ngay khi vừa dừng cuộn, với bitrate chỉ bằng 1/3–1/4 so với H.264/VP9. Thiết bị giải mã bằng phần mềm nên tránh được độ trễ của bộ giải mã phần cứng trên một số máy (vd Chromebook Snapdragon giải mã phần cứng H.264/H.265/VP9 nhưng không có AV1 – đây là lý do CRD chạy tốt trên các máy đó). Chọn **AV1 phần mềm (kiểu CRD)** trong Cài đặt; chọn **AV1** thường thì máy tính dùng card đồ hoạ nếu có.
+  - **Hình đủ màu 4:4:4** (từ 1.5.1): bật “Màu chuẩn xác tuyệt đối” cùng AV1/VP9 mã hoá bằng CPU → gửi AV1/VP9 profile 1, chữ màu và nét mảnh không bị nhoè màu (CRD mặc định chỉ gửi 4:2:0). Tốn CPU hơn ở cả hai đầu.
+  - Chế độ Tự động: nếu thiết bị giải mã một codec chậm (≥ 25 ms/khung) TailDesk ghi nhớ và kết nối lại bằng codec khác; nếu bộ giải mã chậm là bộ phần cứng thì bỏ qua luôn mọi codec giải mã phần cứng, sang thẳng codec giải mã phần mềm (AV1 trước). Codec mới không lên hình sau 15 giây thì tự thử codec kế. Nút "Đo lại" trong Cài đặt xoá ghi nhớ này.
 - **Nhiều màn hình**: chuyển qua lại bằng nút 1, 2, 3… trên thanh công cụ. Mỗi màn hình tự dùng GPU đang nối với nó.
 - **Âm thanh** hệ thống (WASAPI loopback → Opus stereo, khung 10 ms).
 - **Bút stylus**: gửi lực nhấn, độ nghiêng, xoay, đầu tẩy và nút bên vào Windows Ink. Chạy được với Photoshop, Krita, Clip Studio, OneNote… Khi đang dùng bút, chạm bằng tay bị bỏ qua để tránh tì tay nhầm.
@@ -53,6 +55,7 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Bút**: gửi từng điểm ngay khi phần cứng báo (`pointerrawupdate`) và vẽ “vệt bút tức thời” tại chỗ trong lúc chờ nét thật.
 - **Cài bản web thành ứng dụng**: nút “Cài ứng dụng” ở trang chính. **Cài micro ảo** ngay từ bảng điều khiển trên máy tính.
 - **Camera và micro của thiết bị thành camera/micro ảo trên máy tính**: camera hiện tên "DirectShow Softcam" (Zoom, Meet, Discord, OBS). Micro phát vào VB-CABLE, trong ứng dụng chọn micro "CABLE Output".
+- Từ 1.5.1, ở chế độ dịch vụ FFmpeg được chạy thẳng trên desktop đang hiển thị và không còn làm con trỏ chuột của Windows chuyển thành vòng xoay “đang mở ứng dụng” mỗi lần bộ mã hoá khởi động lại.
 - **Dịch vụ TailDesk** (mục trong bộ cài, từ 1.4.0): TailDesk chạy bằng quyền hệ thống trong phiên của người dùng nên thấy và điều khiển được cả màn hình khoá, hộp thoại xin quyền (UAC) và cửa sổ quyền quản trị. Chỉ có tác dụng sau khi máy đã đăng nhập ít nhất một lần kể từ lúc bật.
 - **Tự chỉnh bitrate theo mạng** (từ 1.4.0): bitrate đã chọn là mức tối đa; khi mạng nghẽn máy tính tự hạ bitrate (kèm khung hình/giây, độ phân giải) rồi tăng lại khi mạng thông thoáng. Đổi mức không làm hình đứng.
 - **Đường truyền trực tiếp khi Tailscale phải đi vòng** (từ 1.4.0): đăng nhập và bắt tay luôn đi trong Tailscale; nếu Tailscale phải đi qua máy chủ trung chuyển thì hình/tiếng (đã mã hoá đầu-cuối) được thử gửi thẳng giữa hai máy, không được thì tự quay về Tailscale. Tắt được trong bảng điều khiển.
@@ -162,7 +165,7 @@ scripts/         Script đóng gói
 - Màn hình ảo: mọi bước (cắm, Windows nhận, ổn định, bị rút) đều ghi trong Nhật ký hoạt động của máy tính với dòng bắt đầu bằng “Màn hình ảo:”.
 - Camera ảo dùng chuẩn DirectShow: Zoom, Chrome/Edge (Meet), Discord và OBS đều thấy. Riêng ứng dụng Camera và Teams bản mới của Windows 11 có thể không thấy.
 - Chế độ "âm thanh chỉ phát trên thiết bị" tắt tiếng loa máy tính. Trên một số máy, khi loa bị tắt tiếng, Windows cũng không cho thu âm thanh để truyền đi. Nếu gặp trường hợp này, hãy chọn "Cả hai".
-- Trình duyệt chưa giải mã được video 4:4:4 qua WebRTC, nên hình luôn ở dạng 4:2:0. Để chữ nhỏ sắc nét, hãy dùng chế độ Đồ hoạ với bitrate cao.
+- Hình 4:4:4 chỉ có với AV1/VP9 mã hoá bằng CPU (trình duyệt giải mã bằng phần mềm). Encoder phần cứng (H.264/H.265/AV1 của card đồ hoạ) luôn ở dạng 4:2:0; với chúng, muốn chữ nhỏ sắc nét hãy dùng chế độ Đồ hoạ với bitrate cao.
 - Bản offline có kèm FFmpeg bản GPL. Nếu phân phối ra ngoài, cần tuân thủ giấy phép GPL của FFmpeg.
 
 ## Giấy phép bên thứ ba

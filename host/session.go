@@ -77,6 +77,7 @@ type Session struct {
 	shaper      *testShaper // chỉ có khi chạy thử: giả lập đường truyền hẹp
 	vp9         *vp9Fixer   // sửa cờ khung chính/phụ thuộc trong gói VP9 của FFmpeg
 	files       *fileXfer   // kênh truyền file (files.go)
+	crd         atomic.Bool // đang mã hoá kiểu Chrome Remote Desktop (CPU, không khung chính định kỳ)
 	lastClip    clipText    // chữ gần nhất đã đồng bộ giữa hai bên (tránh gửi qua gửi lại)
 	pads        *platform.Gamepads
 	padErr      bool
@@ -112,7 +113,7 @@ func h264Fmtps() []string {
 var stunServers = []string{"stun:stun.cloudflare.com:3478", "stun:stun.l.google.com:19302"}
 
 // newAPI: direct = phiên thử đường truyền trực tiếp qua Internet → không dùng địa chỉ Tailscale, thêm địa chỉ công khai.
-func (a *App) newAPI(codec string, direct bool) (*webrtc.API, error) {
+func (a *App) newAPI(codec string, direct, c444 bool) (*webrtc.API, error) {
 	m := &webrtc.MediaEngine{}
 	fb := []webrtc.RTCPFeedback{{Type: "nack"}, {Type: "nack", Parameter: "pli"}, {Type: "ccm", Parameter: "fir"}, {Type: "goog-remb"}, {Type: "transport-cc"}}
 	pt := webrtc.PayloadType(96)
@@ -136,11 +137,19 @@ func (a *App) newAPI(codec string, direct bool) (*webrtc.API, error) {
 			return nil, err
 		}
 	case "av1":
-		if err := reg("video/AV1", ""); err != nil {
+		fmtp := ""
+		if c444 { // AV1 High (profile 1): hình 4:4:4
+			fmtp = "level-idx=5;profile=1;tier=0"
+		}
+		if err := reg("video/AV1", fmtp); err != nil {
 			return nil, err
 		}
 	case "vp9":
-		if err := reg(webrtc.MimeTypeVP9, "profile-id=0"); err != nil {
+		fmtp := "profile-id=0"
+		if c444 {
+			fmtp = "profile-id=1"
+		}
+		if err := reg(webrtc.MimeTypeVP9, fmtp); err != nil {
 			return nil, err
 		}
 	case "vp8":
@@ -239,7 +248,11 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 	if direct && testMode && os.Getenv("TAILDESK_TEST_DIRECT") == "fail" {
 		return nil, nil, errors.New("direct: (thử) không lấy được địa chỉ công khai")
 	}
-	api, err := a.newAPI(s.Codec, direct)
+	// Kiểu Chrome Remote Desktop (mã hoá CPU) và 4:4:4 được quyết định ngay lúc bắt tay.
+	plan := encoderPlan(encs, s.Codec, monitors[s.Monitor], s.Soft)
+	crd := len(plan) > 0 && crdStyle(plan[0])
+	s.c444 = crd && s.ColorAccurate && (s.Codec == "av1" || s.Codec == "vp9") && slicesContains(s.Chroma444, s.Codec)
+	api, err := a.newAPI(s.Codec, direct, s.c444)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -258,6 +271,7 @@ func (a *App) StartSession(caller Caller, offer webrtc.SessionDescription, s Str
 		monitors: monitors, mon: monitors[s.Monitor], sentShapes: map[uintptr]bool{},
 		opened: make(chan struct{}),
 	}
+	sess.crd.Store(crd)
 	sess.path, sess.relay = netPath(net.ParseIP(caller.IP))
 	if direct {
 		sess.path = "direct"
@@ -444,7 +458,7 @@ func (s *Session) effective() StreamSettings {
 	}
 	set.Kbps = min(set.Kbps, s.abr.target)
 	set.exact = true
-	if isVPX(set.Codec) {
+	if s.crd.Load() {
 		// Như Chrome Remote Desktop: giữ nguyên độ phân giải và số khung hình, chỉ đổi bitrate (encoder tự tăng lượng tử
 		// hoá tới 50 khi thiếu bit). VP8 có mức sàn 2500 kbps cho mỗi megapixel.
 		if set.Codec == "vp8" {
@@ -523,6 +537,7 @@ func (s *Session) startVideo() error {
 				continue
 			}
 			s.app.markAttempts(failed, key(att))
+			s.crd.Store(crdStyle(att.Enc))
 			s.mu.Lock()
 			s.encoder = att.String()
 			s.lastIDR = time.Now()
@@ -577,7 +592,7 @@ func (s *Session) readRTCP(sender *webrtc.RTPSender) {
 				// nên chỉ làm khi khung hình chính kế tiếp còn xa hơn 1,2 giây.
 				// Kiểu Chrome Remote Desktop (VP8/VP9) không phát khung chính định kỳ: luôn đáp ứng yêu cầu (tối đa 1 lần/1,5 giây).
 				gop := 4 * time.Second
-				if isVPX(s.settings.Codec) {
+				if s.crd.Load() {
 					gop = 1000 * time.Hour
 				}
 				s.mu.Lock()
@@ -677,6 +692,7 @@ func (s *Session) sendMonitors() {
 		"mode": s.settings.Mode, "pen": platform.PenSupported(), "touch": platform.PenSupported(), "host": s.app.cfg.Get().Name,
 		"caps": mediaCaps(), "audioOut": s.settings.AudioOut, "priv": platform.IntegrityNote(),
 		"vdMax": vdMax, "vdCount": vdCount, "virtual": s.vdisplay != nil, "files": 1,
+		"crd": s.crd.Load(), "c444": s.settings.c444,
 	}
 	s.mu.Unlock()
 	s.send("hello", info)
@@ -1359,4 +1375,13 @@ func iceSummary(offerSDP, answerSDP string) string {
 	remote, hidden := list(offerSDP)
 	local, _ := list(answerSDP)
 	return fmt.Sprintf("thiết bị đưa ra %d địa chỉ (%d bị ẩn .local) %v; máy host đưa ra %v", len(remote)+hidden, hidden, remote, local)
+}
+
+func slicesContains(list []string, v string) bool {
+	for _, x := range list {
+		if x == v {
+			return true
+		}
+	}
+	return false
 }

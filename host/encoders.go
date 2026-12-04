@@ -27,13 +27,24 @@ var encoderCandidates = []Encoder{
 	{"av1_qsv", "av1", "intel"}, {"hevc_qsv", "h265", "intel"}, {"h264_qsv", "h264", "intel"},
 	{"av1_amf", "av1", "amd"}, {"hevc_amf", "h265", "amd"}, {"h264_amf", "h264", "amd"},
 	{"libx264", "h264", "cpu"},
-	// Kiểu Chrome Remote Desktop: VP9/VP8 mã hoá bằng CPU (libvpx). Trình duyệt thường giải mã hai codec này bằng phần mềm,
-	// trả khung ngay – tránh được bộ giải mã phần cứng giữ lại vài khung trên một số máy ARM (vd Lenovo Duet 5).
+	// Kiểu Chrome Remote Desktop: AV1/VP9/VP8 mã hoá bằng CPU (libaom, libvpx). Trình duyệt giải mã các codec này bằng phần
+	// mềm, trả khung ngay – tránh được bộ giải mã phần cứng giữ lại vài khung trên một số máy ARM (vd Lenovo Duet 5).
+	// AV1 có công cụ riêng cho nội dung màn hình (bảng màu) nên chữ nét ngay từ khung đầu với bitrate chỉ bằng 1/3–1/4.
+	{"libaom-av1", "av1", "cpu"},
 	{"libvpx-vp9", "vp9", "cpu"}, {"libvpx", "vp8", "cpu"},
 }
 
-// isVPX: codec chạy theo kiểu Chrome Remote Desktop.
-func isVPX(codec string) bool { return codec == "vp9" || codec == "vp8" }
+// crdStyle: bộ mã hoá chạy theo kiểu Chrome Remote Desktop (CPU, bitrate cố định, không phát khung chính định kỳ).
+func crdStyle(e Encoder) bool { return e.Vendor == "cpu" && e.Codec != "h264" }
+
+// encoderSig: dấu nhận biết của lần dò encoder – đổi bản FFmpeg hoặc TailDesk biết thêm encoder mới thì phải dò lại.
+func encoderSig(ffver string) string {
+	names := make([]string, len(encoderCandidates))
+	for i, e := range encoderCandidates {
+		names[i] = e.Name
+	}
+	return ffver + "#" + strings.Join(names, ",")
+}
 
 // findFFmpeg tìm ffmpeg.exe: cài đặt riêng → cạnh file chạy → PATH.
 func findFFmpeg(cfgPath string) string {
@@ -109,12 +120,15 @@ func probeEncoders(ff string, logf func(string, ...any)) []Encoder {
 				args = append(args, "-init_hw_device", "qsv=qs")
 			}
 			pix := "nv12"
-			if isVPX(e.Codec) {
+			if crdStyle(e) {
 				pix = "yuv420p"
 			}
 			args = append(args, "-f", "lavfi", "-i", "color=c=gray:s=640x360:r=30", "-frames:v", "5",
 				"-vf", "format="+pix, "-c:v", e.Name, "-b:v", "2M")
-			if isVPX(e.Codec) {
+			switch e.Name {
+			case "libaom-av1":
+				args = append(args, "-usage", "realtime", "-cpu-used", "8")
+			case "libvpx-vp9", "libvpx":
 				args = append(args, "-deadline", "realtime", "-cpu-used", "8")
 			}
 			if e.Codec == "av1" || e.Codec == "vp9" {
@@ -180,8 +194,8 @@ func codecsAvailable(encs []Encoder) []string {
 }
 
 // encoderPlan liệt kê các cách mã hoá thử lần lượt cho một codec + màn hình.
-// Ưu tiên GPU đang nối với màn hình đó (không phải copy khung hình qua RAM).
-func encoderPlan(encs []Encoder, codec string, mon platform.Monitor) []Encoder {
+// Ưu tiên GPU đang nối với màn hình đó (không phải copy khung hình qua RAM). soft = chỉ dùng bộ mã hoá CPU nếu có.
+func encoderPlan(encs []Encoder, codec string, mon platform.Monitor, soft bool) []Encoder {
 	var same, other, cpu []Encoder
 	for _, e := range encs {
 		if e.Codec != codec {
@@ -195,6 +209,9 @@ func encoderPlan(encs []Encoder, codec string, mon platform.Monitor) []Encoder {
 		default:
 			other = append(other, e)
 		}
+	}
+	if soft && len(cpu) > 0 { // người dùng chọn mã hoá bằng CPU (kiểu Chrome Remote Desktop)
+		return cpu
 	}
 	return append(append(same, other...), cpu...)
 }

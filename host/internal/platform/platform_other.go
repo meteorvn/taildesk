@@ -137,7 +137,18 @@ func ShellOpen(string) bool                { return false }
 func Elevated() bool                       { return false }
 
 func ConfigureCmd(*exec.Cmd) {}
-func AttachKillJob(int)      {}
+
+// DeskProc/StartOnDesktop chỉ có trên Windows (chế độ dịch vụ).
+type DeskProc struct {
+	Pid    int
+	Stderr io.ReadCloser
+}
+
+func StartOnDesktop(string, string, []string) (*DeskProc, error) { return nil, errUnsupported }
+func (*DeskProc) Wait() error                                    { return errUnsupported }
+func (*DeskProc) Kill()                                          {}
+func (*DeskProc) Exited() bool                                   { return true }
+func AttachKillJob(int)                                          {}
 
 // Kiểm thử: đọc "x y h" (hoặc "norect") từ caret.txt trong TAILDESK_TEST_DIR để giả lập con trỏ nhập kiểu cũ.
 func GetCaret() Caret {

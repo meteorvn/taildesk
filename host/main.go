@@ -26,7 +26,7 @@ import (
 	"taildesk/host/internal/platform"
 )
 
-var Version = "1.5.0"
+var Version = "1.5.1"
 
 // App giữ toàn bộ trạng thái của host.
 type App struct {
@@ -103,7 +103,7 @@ func (a *App) ProbeEncoders(force bool) {
 		return
 	}
 	cfg := a.cfg.Get()
-	if !force && len(cfg.Encoders) > 0 && cfg.EncodersFFmpeg == a.ffver {
+	if !force && len(cfg.Encoders) > 0 && cfg.EncodersFFmpeg == encoderSig(a.ffver) {
 		a.encoders = cfg.Encoders
 		a.mu.Unlock()
 		return
@@ -116,7 +116,7 @@ func (a *App) ProbeEncoders(force bool) {
 	a.encoders, a.probing = encs, false
 	a.badAtt = nil // dò lại → thử lại mọi cách mã hoá
 	a.mu.Unlock()
-	a.cfg.Update(func(c *Config) { c.Encoders, c.EncodersFFmpeg = encs, a.ffver })
+	a.cfg.Update(func(c *Config) { c.Encoders, c.EncodersFFmpeg = encs, encoderSig(a.ffver) })
 	a.logf("Codec dùng được: %v", codecsAvailable(encs))
 }
 

@@ -41,7 +41,10 @@ type StreamSettings struct {
 	AudioOut      string   `json:"audioOut"`  // client | host | both: âm thanh phát ở đâu
 	Direct        bool     `json:"direct"`    // thử truyền hình/tiếng thẳng qua Internet (ngoài Tailscale) – dùng khi Tailscale phải đi vòng
 	ABR           bool     `json:"abr"`       // thiết bị có báo chất lượng mạng → máy host tự chỉnh bitrate (bitrate đã chọn là mức tối đa)
+	Soft          bool     `json:"soft"`      // mã hoá bằng CPU kiểu Chrome Remote Desktop dù máy có encoder phần cứng cho codec này
+	Chroma444     []string `json:"c444"`      // các codec mà thiết bị nhận được ở dạng 4:4:4 (AV1/VP9 profile 1)
 	Tab           string   `json:"tab"`
+	c444          bool     // phiên này gửi hình 4:4:4 (quyết định lúc bắt tay, không đổi giữa phiên vì phải khớp SDP)
 	exact         bool     // bitrate là giới hạn đúng của đường truyền (tự chỉnh theo mạng) → không cộng thêm cho H.264       // mã của tab/cửa sổ client: kết nối lại từ đúng tab đó thì thay phiên cũ, tab khác thì chạy song song
 }
 
@@ -114,7 +117,7 @@ func (a videoAttempt) String() string {
 func videoPlan(encs []Encoder, s StreamSettings, mon platform.Monitor) []videoAttempt {
 	var plan []videoAttempt
 	_, _, scaled := targetSize(mon, s)
-	for _, e := range encoderPlan(encs, s.Codec, mon) {
+	for _, e := range encoderPlan(encs, s.Codec, mon, s.Soft) {
 		zc := e.Vendor == mon.Vendor && e.Vendor != "cpu" && !s.ColorAccurate
 		if zc && e.Vendor != "intel" && scaled {
 			zc = false // NVENC/AMF không tự thu nhỏ được khung d3d11 → đi qua RAM
@@ -170,11 +173,8 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 			flags = "bilinear"
 		}
 		pix := "nv12"
-		if isVPX(a.Enc.Codec) { // libvpx nhận yuv420p (4:4:4 khi giữ màu chính xác với VP9, như Chrome Remote Desktop)
-			pix = "yuv420p"
-			if a.Enc.Codec == "vp9" && s.ColorAccurate {
-				pix = "yuv444p"
-			}
+		if crdStyle(a.Enc) { // libaom/libvpx nhận yuv420p; 4:4:4 (profile 1) khi phiên đã bắt tay ở dạng đó
+			pix = crdPix(a.Enc, s)
 		}
 		if a.Direct {
 			graph += ",hwdownload,format=bgra"
@@ -185,8 +185,8 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 	if testMode { // hình mẫu thay cho màn hình thật
 		args = []string{"-hide_banner", "-nostdin", "-loglevel", "warning"}
 		pix := "nv12"
-		if isVPX(a.Enc.Codec) {
-			pix = "yuv420p"
+		if crdStyle(a.Enc) {
+			pix = crdPix(a.Enc, s)
 		}
 		graph = fmt.Sprintf("testsrc2=size=%dx%d:rate=%d,realtime,format=%s", w, h, s.FPS, pix)
 	}
@@ -212,7 +212,11 @@ func buildVideoArgs(a videoAttempt, mon platform.Monitor, s StreamSettings, port
 
 // safeEncoderArgs: chỉ bitrate, GOP và tắt B-frame – tham số mà mọi encoder đều hiểu.
 func safeEncoderArgs(e Encoder, s StreamSettings) []string {
-	if isVPX(e.Codec) {
+	if e.Name == "libaom-av1" {
+		b := fmt.Sprintf("%dk", s.Kbps)
+		return []string{"-usage", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-row-mt", "1", "-b:v", b, "-minrate", b, "-maxrate", b, "-g", "10000"}
+	}
+	if crdStyle(e) {
 		b := fmt.Sprintf("%dk", s.Kbps)
 		return []string{"-deadline", "realtime", "-cpu-used", "8", "-lag-in-frames", "0", "-b:v", b, "-g", "10000"}
 	}
@@ -250,11 +254,11 @@ func vpxArgs(e Encoder, s StreamSettings, threads int) []string {
 	b := fmt.Sprintf("%dk", s.Kbps)
 	args := []string{"-deadline", "realtime", "-lag-in-frames", "0", "-b:v", b, "-minrate", b, "-maxrate", b,
 		"-bufsize", fmt.Sprintf("%dk", s.Kbps), "-undershoot-pct", "100", "-overshoot-pct", "15", "-drop-threshold", "0",
-		"-qmin", "10", "-qmax", "50", "-g", "10000", "-keyint_min", "10000", "-noise-sensitivity", "0",
+		"-qmin", crdQMin(s), "-qmax", "50", "-g", "10000", "-keyint_min", "10000", "-noise-sensitivity", "0",
 		"-threads", fmt.Sprint(threads)}
 	if e.Codec == "vp9" {
 		speed := "6"
-		if s.ColorAccurate {
+		if s.c444 {
 			speed = "5"
 		}
 		tiles := 0
@@ -265,6 +269,56 @@ func vpxArgs(e Encoder, s StreamSettings, threads int) []string {
 			"-tile-columns", fmt.Sprint(tiles), "-frame-parallel", "0", "-error-resilient", "0")
 	}
 	return append(args, "-cpu-used", "16", "-static-thresh", "0")
+}
+
+// crdPix: định dạng điểm ảnh cho bộ mã hoá kiểu Chrome Remote Desktop.
+func crdPix(e Encoder, s StreamSettings) string {
+	if s.c444 && (e.Codec == "av1" || e.Codec == "vp9") {
+		return "yuv444p"
+	}
+	return "yuv420p"
+}
+
+// crdQMin: mức lượng tử hoá nhỏ nhất. Chrome Remote Desktop dùng 10. Ở dạng 4:4:4 (người dùng muốn nét nhất) hạ xuống 4:
+// hình đứng yên đạt ~51 dB thay vì ~47 dB, tốn thêm khoảng 40% bitrate lúc đứng yên (vẫn dưới mức bitrate đã chọn).
+func crdQMin(s StreamSettings) string {
+	if s.c444 {
+		return "4"
+	}
+	return "10"
+}
+
+// aomArgs: AV1 bằng libaom với đúng cấu hình của Chrome Remote Desktop (remoting/codec/webrtc_video_encoder_av1.cc):
+// realtime, bitrate cố định, lượng tử 10–50, bộ đệm 1 giây (ban đầu/tối ưu 600 ms), under/overshoot 50%, không khung chính
+// định kỳ, tốc độ 10, aq-mode 3, nội dung màn hình + bảng màu (palette), CDEF bật, tắt các công cụ chậm không cần cho
+// thời gian thực. Riêng chế độ Đồ hoạ dùng tốc độ 9 (nét hơn một chút, tốn CPU hơn).
+func aomArgs(s StreamSettings, threads int) []string {
+	b := fmt.Sprintf("%dk", s.Kbps)
+	// Chia ô như CRD: log2(số luồng) chia đều cho cột và hàng (cột trước).
+	lt := 0
+	for 1<<(lt+1) <= threads {
+		lt++
+	}
+	cols := (lt + 1) / 2
+	rows := lt - cols
+	speed := "10"
+	if s.Mode == "graphics" {
+		speed = "9"
+	}
+	params := "cpu-used=" + speed + ":tune-content=screen:enable-tpl-model=0:deltaq-mode=0:enable-order-hint=0:enable-warped-motion=0" +
+		":enable-qm=0:max-reference-frames=3:cdf-update-mode=2"
+	if threads > 4 {
+		params += ":sb-size=64"
+	}
+	return []string{"-usage", "realtime", "-lag-in-frames", "0", "-b:v", b, "-minrate", b, "-maxrate", b,
+		"-bufsize", b, "-rc_init_occupancy", fmt.Sprintf("%dk", s.Kbps*6/10), "-undershoot-pct", "50", "-overshoot-pct", "50",
+		"-qmin", crdQMin(s), "-qmax", "50", "-g", "10000", "-aq-mode", "3", "-row-mt", "1", "-threads", fmt.Sprint(threads),
+		"-tile-columns", fmt.Sprint(cols), "-tile-rows", fmt.Sprint(rows),
+		"-enable-palette", "1", "-enable-intrabc", "0", "-enable-cdef", "1", "-enable-global-motion", "0", "-enable-obmc", "0",
+		"-enable-ref-frame-mvs", "0", "-enable-rect-partitions", "0", "-enable-restoration", "0", "-enable-cfl-intra", "0",
+		"-enable-smooth-intra", "0", "-enable-angle-delta", "0", "-enable-filter-intra", "0", "-enable-paeth-intra", "0",
+		"-enable-smooth-interintra", "0", "-enable-tx64", "0", "-use-intra-default-tx-only", "1",
+		"-aom-params", params}
 }
 
 // vpxThreads: giống GetEncoderThreadCount của Chrome Remote Desktop – theo số nhân CPU, tối đa 8 (16 khi ảnh rất rộng).
@@ -300,7 +354,10 @@ func encoderArgs(e Encoder, s StreamSettings) []string {
 		rate = append(rate, "-qmin", fmt.Sprint(q))
 	}
 
-	if isVPX(e.Codec) {
+	if e.Name == "libaom-av1" {
+		return aomArgs(s, vpxThreads(s.MaxW))
+	}
+	if crdStyle(e) {
 		return vpxArgs(e, s, vpxThreads(s.MaxW))
 	}
 	switch e.Vendor {
@@ -405,8 +462,8 @@ type MediaPipe struct {
 	rw       rtpRewriter
 
 	mu      sync.Mutex
-	cmd     *exec.Cmd // tiến trình đang phát
-	next    *exec.Cmd // tiến trình mới đang khởi động (chưa có gói nào)
+	cmd     child // tiến trình đang phát
+	next    child // tiến trình mới đang khởi động (chưa có gói nào)
 	gen     int64
 	lastPkt atomic.Int64 // unix nano của gói gần nhất
 	closed  bool
@@ -418,6 +475,7 @@ type MediaPipe struct {
 
 	boostLogged bool
 	onDesk      bool // tiến trình này chụp màn hình → cần chạy trên desktop đang hiển thị
+	deskWarned  bool
 }
 
 func newMediaPipe(name, ff string, gapTS, rate uint32, onPacket func(*rtp.Packet), logf func(string, ...any)) (*MediaPipe, error) {
@@ -459,8 +517,8 @@ func (m *MediaPipe) readLoop() {
 			if m.next != nil {
 				old := m.cmd
 				m.cmd, m.next = m.next, nil
-				if old != nil && old.Process != nil {
-					old.Process.Kill()
+				if old != nil {
+					old.Kill()
 				}
 			}
 			m.mu.Unlock()
@@ -472,6 +530,59 @@ func (m *MediaPipe) readLoop() {
 	}
 }
 
+// child: một tiến trình FFmpeg đang chạy – tạo bằng os/exec, hoặc tạo thẳng trên desktop đang hiển thị (chế độ dịch vụ).
+type child interface {
+	Pid() int
+	Kill()
+	Wait() error
+	Exited() bool
+}
+
+type execChild struct{ c *exec.Cmd }
+
+func (e *execChild) Pid() int { return e.c.Process.Pid }
+func (e *execChild) Kill() {
+	if e.c.Process != nil {
+		e.c.Process.Kill()
+	}
+}
+func (e *execChild) Wait() error  { return e.c.Wait() }
+func (e *execChild) Exited() bool { return e.c.ProcessState != nil }
+
+type deskChild struct{ *platform.DeskProc }
+
+func (d deskChild) Pid() int { return d.DeskProc.Pid }
+
+// spawn chạy FFmpeg. Chế độ dịch vụ: tiến trình chụp màn hình phải nằm trên đúng desktop đang hiển thị (màn hình làm việc,
+// màn hình khoá hay hộp thoại xin quyền) thì mới chụp được hình của nó → tạo thẳng trên desktop đó, và không để Windows
+// đổi con trỏ chuột sang vòng xoay "đang mở ứng dụng". Không được thì quay về cách cũ (tự gọi lại taildesk.exe -ondesk).
+func (m *MediaPipe) spawn(args []string, stdin io.Reader) (child, io.ReadCloser, error) {
+	cmd := exec.Command(m.ff, args...)
+	if m.onDesk && platform.DesktopFollowing() {
+		if desk, ok := platform.InputDesktop(); ok && desk != "" {
+			if stdin == nil {
+				p, err := platform.StartOnDesktop(desk, m.ff, args)
+				if err == nil {
+					return deskChild{p}, p.Stderr, nil
+				}
+				if !m.deskWarned {
+					m.deskWarned = true
+					m.logf("%s: không chạy thẳng FFmpeg trên desktop %s được (%v) – dùng cách cũ", m.name, desk, err)
+				}
+			}
+			self, _ := os.Executable()
+			cmd = exec.Command(self, append([]string{"-ondesk", desk, m.ff}, args...)...)
+		}
+	}
+	platform.ConfigureCmd(cmd)
+	cmd.Stdin = stdin
+	errPipe, _ := cmd.StderrPipe()
+	if err := cmd.Start(); err != nil {
+		return nil, nil, err
+	}
+	return &execChild{cmd}, errPipe, nil
+}
+
 // Start chạy FFmpeg với tham số cho trước; stdin (nếu có) dùng cho âm thanh.
 // Tiến trình đang chạy (nếu có) tiếp tục phát cho tới khi tiến trình mới ra gói đầu tiên.
 // Trả lỗi nếu sau `wait` tiến trình mới vẫn chưa có gói RTP nào (khi đó tiến trình cũ vẫn được giữ).
@@ -481,34 +592,23 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 		m.mu.Unlock()
 		return errors.New("đã đóng")
 	}
-	if m.next != nil && m.next.Process != nil { // lần khởi động trước còn dang dở
-		m.next.Process.Kill()
+	if m.next != nil { // lần khởi động trước còn dang dở
+		m.next.Kill()
 		m.next = nil
 	}
-	if m.cmd != nil && m.cmd.ProcessState != nil { // tiến trình cũ đã tự dừng
+	if m.cmd != nil && m.cmd.Exited() { // tiến trình cũ đã tự dừng
 		m.cmd = nil
 	}
 	m.gen++
 	gen := m.gen
-	cmd := exec.Command(m.ff, args...)
-	if m.onDesk && platform.DesktopFollowing() {
-		// Chế độ dịch vụ: FFmpeg phải nằm trên đúng desktop đang hiển thị (màn hình làm việc, màn hình khoá hay hộp thoại
-		// xin quyền) thì mới chụp được hình của nó.
-		if desk, ok := platform.InputDesktop(); ok && desk != "" {
-			self, _ := os.Executable()
-			cmd = exec.Command(self, append([]string{"-ondesk", desk, m.ff}, args...)...)
-		}
-	}
-	platform.ConfigureCmd(cmd)
-	cmd.Stdin = stdin
-	errPipe, _ := cmd.StderrPipe()
 	m.stderr = nil
-	if err := cmd.Start(); err != nil {
+	cmd, errPipe, err := m.spawn(args, stdin)
+	if err != nil {
 		m.mu.Unlock()
 		return err
 	}
-	platform.AttachKillJob(cmd.Process.Pid)
-	if r := platform.BoostChild(cmd.Process.Pid); r != "" && !m.boostLogged {
+	platform.AttachKillJob(cmd.Pid())
+	if r := platform.BoostChild(cmd.Pid()); r != "" && !m.boostLogged {
 		m.boostLogged = true
 		m.logf("Ưu tiên %s: CPU cao, %s", m.name, r)
 	}
@@ -530,6 +630,9 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 			}
 			m.mu.Unlock()
 		}
+		if _, direct := cmd.(deskChild); direct {
+			errPipe.Close() // với os/exec, Wait tự đóng
+		}
 	}()
 	exited := make(chan error, 1)
 	go func() { exited <- cmd.Wait() }()
@@ -542,9 +645,7 @@ func (m *MediaPipe) Start(args []string, stdin io.Reader, wait time.Duration) er
 			m.cmd = nil
 		}
 		m.mu.Unlock()
-		if cmd.Process != nil {
-			cmd.Process.Kill()
-		}
+		cmd.Kill()
 	}
 
 	startedAt := time.Now().UnixNano()
@@ -589,7 +690,7 @@ func (m *MediaPipe) lastErr() string {
 // Running cho biết FFmpeg có còn chạy và còn phát gói không.
 func (m *MediaPipe) Healthy(maxSilence time.Duration) bool {
 	m.mu.Lock()
-	running := m.cmd != nil && m.cmd.ProcessState == nil
+	running := m.cmd != nil && !m.cmd.Exited()
 	m.mu.Unlock()
 	return running && time.Since(time.Unix(0, m.lastPkt.Load())) < maxSilence
 }
@@ -600,9 +701,9 @@ func (m *MediaPipe) Stop() {
 	m.cmd, m.next = nil, nil
 	m.gen++
 	m.mu.Unlock()
-	for _, c := range []*exec.Cmd{cmd, next} {
-		if c != nil && c.Process != nil {
-			c.Process.Kill()
+	for _, c := range []child{cmd, next} {
+		if c != nil {
+			c.Kill()
 		}
 	}
 }

@@ -1,12 +1,12 @@
 // TailDesk – giao diện client (web, NAS, Android, Chromebook)
 import * as api from './api.js';
-import { Session, decodableCodecs, slowCodecs, markSlowCodec, clearSlowCodecs } from './session.js';
+import { Session, decodableCodecs, slowCodecs, markSlowCodec, clearSlowCodecs, chroma444 } from './session.js';
 import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize } from './files.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.5.0';
+const VERSION = '1.5.1';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -329,13 +329,14 @@ function installSheet() {
 // ---------- Cài đặt chung ----------
 async function settingsSheet() {
   const { list, hw } = await decodableCodecs('auto');
-  const codecLabel = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1', vp9: 'VP9 (kiểu CRD)', vp8: 'VP8 (kiểu CRD)' }[k] + (hw[k] ? ' ⚡' : ''));
+  const codecLabel = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1', av1s: 'AV1 phần mềm (kiểu CRD)', vp9: 'VP9 (kiểu CRD)', vp8: 'VP8 (kiểu CRD)' }[k] + (hw[k] ? ' ⚡' : ''));
+  const codecOpts = list.flatMap(k => k === 'av1' ? ['av1', 'av1s'] : [k]);
   const slow = slowCodecs();
   await openSheet(`
     <h2>Cài đặt</h2>
     <p class="sub">Áp dụng cho lần kết nối tiếp theo. ⚡ = thiết bị này giải mã bằng phần cứng.</p>
-    <div class="field"><label>Codec video</label>${seg('codec', [['auto', 'Tự động'], ...list.map(k => [k, codecLabel(k)])], settings.codec)}
-      <div class="hint">Tự động: ưu tiên H.265/AV1 nếu giải mã phần cứng, nếu không dùng H.264. Nếu thiết bị giải mã một codec quá chậm (vd Duet 5 giữ lại vài khung khi giải mã phần cứng) thì tự chuyển sang VP9/VP8 mã hoá kiểu Chrome Remote Desktop.${slow.length ? ` Đã ghi nhận giải mã chậm: ${slow.map(k => k.toUpperCase()).join(', ')} <button class="link" type="button" id="resetSlow">Đo lại</button>` : ''}</div></div>
+    <div class="field"><label>Codec video</label>${seg('codec', [['auto', 'Tự động'], ...codecOpts.map(k => [k, codecLabel(k)])], settings.codec)}
+      <div class="hint">Tự động: ưu tiên codec giải mã phần cứng; nếu thiết bị giải mã quá chậm (vd Duet 5 giữ lại vài khung khi giải mã phần cứng) thì tự chuyển sang codec giải mã bằng phần mềm, trước hết là AV1. <b>AV1 phần mềm (kiểu CRD)</b>: máy tính mã hoá bằng CPU đúng như Chrome Remote Desktop – chữ nét ngay cả khi bitrate thấp, hợp làm việc văn phòng/lập trình; tốn CPU máy tính hơn. Bật thêm “Màu chuẩn xác tuyệt đối” để nhận hình đủ màu 4:4:4.${slow.length ? ` Đã ghi nhận giải mã chậm: ${slow.map(k => k.toUpperCase()).join(', ')} <button class="link" type="button" id="resetSlow">Đo lại</button>` : ''}</div></div>
     <div class="field"><label>Mục đích</label>${seg('mode', [['gaming', '🎮 Chơi game'], ['balanced', 'Cân bằng'], ['graphics', '🎨 Đồ hoạ']], settings.mode)}
       <div class="hint">Chơi game: trễ thấp nhất. Đồ hoạ: chữ và màu sắc nét hơn, trễ cao hơn một chút.</div></div>
     <div class="row2">
@@ -365,7 +366,7 @@ async function settingsSheet() {
     <div class="field"><label>Chống xé/vỡ hình khi mạng yếu</label>${seg('smooth', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], settings.smooth)}
       <div class="hint">Tự động: khi bitrate ≤ 10 Mbps, máy tính mã hoá chống vỡ khối, độ trễ gần như không đổi. Bật: thêm bộ đệm khoảng 80 ms để hình đều khi Wi‑Fi chập chờn, nhưng trễ hơn.</div></div>
     <label class="switch"><span>Dùng tay cầm chơi game<small>Tay cầm nối với thiết bị này sẽ thành tay cầm Xbox trên máy tính</small></span><input type="checkbox" name="gamepad" ${settings.gamepad ? 'checked' : ''}></label>
-    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
+    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Chuyển màu BT.709 bằng CPU. Dùng khi chỉnh màu ảnh/video; tốn CPU hơn. Với AV1/VP9 mã hoá bằng CPU (kiểu CRD): gửi hình đủ màu 4:4:4 – chữ màu và nét mảnh sắc nhất, thiết bị tốn CPU giải mã gấp đôi.</small></span><input type="checkbox" name="colorAccurate" ${settings.colorAccurate ? 'checked' : ''}></label>
     <div class="field"><label>Tự hiện bàn phím ảo khi vào ô nhập chữ</label>${seg('autoKeyboard', [['auto', 'Tự động'], ['on', 'Luôn bật'], ['off', 'Tắt']], autoKbSetting())}
       <div class="hint">“Tự động”: ngừng tự hiện khi thấy thiết bị có bàn phím thật (bàn phím rời, Chromebook).</div></div>
     <div class="field"><label>Bàn phím ảo gửi sang máy tính</label>${seg('keyMode', [['device', 'Chữ (bộ gõ của thiết bị)'], ['host', 'Phím (bộ gõ của máy tính)']], settings.keyMode)}
@@ -740,15 +741,37 @@ async function decodeWatch() {
   if (med < 25) { if (dw.n > 30) dw.done = true; return; }
   dw.done = true;
   const cur = hello?.codec || '';
-  markSlowCodec(cur);
+  const { list: before, hw } = await decodableCodecs('auto');
+  markSlowCodec(cur, med);
+  // Bộ giải mã phần cứng chậm là do đường ống phần cứng của thiết bị (giữ lại vài khung), codec phần cứng nào cũng dính
+  // → ghi nhận hết một lượt để nhảy thẳng sang codec giải mã bằng phần mềm (AV1 trước, như Chrome Remote Desktop).
+  if (c.hw || hw[cur]) for (const k of before) if (hw[k] && k !== cur) markSlowCodec(k, med + 1);
+  switchCodec(cur, `Thiết bị này giải mã ${codecName(cur)} mất khoảng ${Math.round(med)} ms mỗi khung`);
+}
+const codecName = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1', vp9: 'VP9 (kiểu Chrome Remote Desktop)', vp8: 'VP8 (kiểu Chrome Remote Desktop)' }[k] || k);
+let swGuard = 0;
+async function switchCodec(cur, why, h = curHost, o = { ...lastConn }) {
+  const slow = slowCodecs();
   const { list } = await decodableCodecs('auto');
-  const next = list.find(k => k !== cur && !slowCodecs().includes(k) && curInfo?.codecs?.includes(k));
-  const name = k => ({ h264: 'H.264', h265: 'H.265', av1: 'AV1', vp9: 'VP9 (kiểu Chrome Remote Desktop)', vp8: 'VP8 (kiểu Chrome Remote Desktop)' }[k] || k);
-  if (!next) return toast(`Thiết bị này giải mã ${name(cur)} mất khoảng ${Math.round(med)} ms mỗi khung và không còn codec nào khác nhanh hơn.`, 7000);
-  toast(`Thiết bị này giải mã ${name(cur)} mất khoảng ${Math.round(med)} ms mỗi khung – chuyển sang ${name(next)}…`, 6000);
-  const h = curHost, o = { ...lastConn };
+  const next = list.find(k => k !== cur && !slow.includes(k) && curInfo?.codecs?.includes(k));
+  if (!next) return toast(`${why} và không còn codec nào khác nhanh hơn.`, 7000);
+  toast(`${why} – chuyển sang ${codecName(next)}…`, 6000);
+  if (!h) return;
   endSession();
   setTimeout(() => connect(h, o), 500);
+  // Codec mới không lên hình sau 15 giây (máy tính không mã hoá được, thiết bị không giải mã được…) → bỏ nó, thử codec kế.
+  clearTimeout(swGuard);
+  const t0 = performance.now();
+  swGuard = setTimeout(() => {
+    const v = $('#video');
+    if (curHost !== h) return;                                                                      // đã sang máy khác
+    if (session) {
+      if (hello && hello.codec !== next) return;                                                    // máy tính đã chọn codec khác
+      if (v.readyState >= 2 && v.getVideoPlaybackQuality?.().totalVideoFrames > 0) return;          // đã lên hình
+    } else if (!lastEnd.reason || lastEnd.t < t0 + 600) return;                                     // người dùng tự ngắt
+    markSlowCodec(next, 9999);
+    switchCodec(next, `${codecName(next)} không lên hình`, h, o);
+  }, 15000);
 }
 
 // Tự giảm tải: chỉ khi thiết bị này giải mã/hiển thị không kịp (giải mã chậm hoặc rớt khung dù mạng không mất gói).
@@ -786,7 +809,7 @@ function renderStats() {
   const c = session.stats || {}, hs = session.hostStats || {};
   const f = (v, d = 0) => v == null || isNaN(v) ? '–' : (+v).toFixed(d);
   box.textContent = [
-    `${(c.codec || '').toUpperCase()} ${c.w || '?'}×${c.h || '?'} · ${f(c.fps)} fps`,
+    `${(c.codec || '').toUpperCase()}${hello?.c444 ? ' 4:4:4' : ''} ${c.w || '?'}×${c.h || '?'} · ${f(c.fps)} fps`,
     `Bitrate ${f((c.kbps || 0) / 1000, 1)} Mbps · mất gói ${f(c.loss, 1)}%` + (hello?.abr ? ` · tự chỉnh ${f((hello.nowKbps || 0) / 1000, 1)}/${f((hello.kbps || 0) / 1000, 0)} Mbps` : ''),
     `Mạng ${PATHS[hello?.path]?.(hello) || c.net || '?'} · RTT ${f(c.rttMs, 1)} ms`,
     ...(hello?.path === 'ts-relay' && netDiag ? [`Lý do: ${netDiag.verdict}`] : []),
@@ -843,7 +866,9 @@ function endSession(reason) {
   endSession.busy = true;
   try { doEndSession(reason); } finally { endSession.busy = false; }
 }
+let lastEnd = { reason: '', t: 0 };
 function doEndSession(reason) {
+  lastEnd = { reason: reason || '', t: performance.now() };
   if (sheetClose) closeSheet(null);
   xfer?.stopAll(); xfer = null;
   $('#hostClip').classList.add('hidden'); $('#dropZone').classList.add('hidden');
@@ -1118,17 +1143,26 @@ function qualitySheet() {
     const buffer = s.smooth === 'on';
     session?.send(['q', { fps: +s.fps, kbps: +s.kbps, mode: s.mode, maxW, maxH, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth, zeroDelay: !buffer, audioOut: settings.audioOut }]);
     session?.applySmooth(buffer);
+    const reChroma = hello?.crd && !!s.colorAccurate !== !!hello.c444 && chroma444().includes(hello.codec);
     Object.assign(settings, { fps: +s.fps, kbps: +s.kbps, mode: s.mode, resolution: s.resolution, colorAccurate: s.colorAccurate, drawCursor: s.drawCursor, smooth: s.smooth }); saveSettings();
     input?.renderCursor();
+    if (reChroma) { // dạng màu 4:2:0 ↔ 4:4:4 được chốt lúc bắt tay → kết nối lại
+      toast(s.colorAccurate ? 'Kết nối lại để nhận hình 4:4:4…' : 'Kết nối lại để về 4:2:0…', 2500);
+      const h = curHost, o = { ...lastConn };
+      if (sheetClose) closeSheet(null);
+      endSession();
+      setTimeout(() => connect(h, o), 500);
+      return;
+    }
     toast('Đang áp dụng…', 1500);
   };
   openSheet(`
-    <h2>Chất lượng hình</h2><p class="sub">Đang dùng ${esc((hello?.codec || '').toUpperCase())} · ${esc(hello?.encoder || '')} · ${hello?.width}×${hello?.height}</p>
+    <h2>Chất lượng hình</h2><p class="sub">Đang dùng ${esc((hello?.codec || '').toUpperCase())}${hello?.c444 ? ' 4:4:4' : ''} · ${esc(hello?.encoder || '')} · ${hello?.width}×${hello?.height}</p>
     <div class="field"><label>Mục đích</label>${seg('mode', [['gaming', '🎮 Chơi game'], ['balanced', 'Cân bằng'], ['graphics', '🎨 Đồ hoạ']], s.mode)}</div>
     <div class="field"><label>Khung hình/giây</label>${seg('fps', [[30, '30'], [60, '60'], [90, '90'], [120, '120'], [144, '144']], s.fps)}</div>
     <div class="field"><label>Độ phân giải</label>${seg('resolution', [['native', 'Gốc'], ['fit', 'Vừa máy này'], ['1440', '1440p'], ['1080', '1080p'], ['720', '720p']], s.resolution)}</div>
     <div class="field"><label>Bitrate</label><div class="range-row"><input type="range" min="2000" max="150000" step="1000" value="${s.kbps}"><output>${fmtMbps(s.kbps)}</output></div></div>
-    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn</small></span><input type="checkbox" data-k="colorAccurate" ${s.colorAccurate ? 'checked' : ''}></label>
+    <label class="switch"><span>Màu chuẩn xác tuyệt đối<small>Dùng khi chỉnh màu; tốn CPU hơn. Với AV1/VP9 mã hoá bằng CPU: hình đủ màu 4:4:4, chữ màu nét nhất${hello?.c444 ? ' (đang bật)' : ''}</small></span><input type="checkbox" data-k="colorAccurate" ${s.colorAccurate ? 'checked' : ''}></label>
     <label class="switch"><span>Hiện con trỏ thật của máy tính trong hình<small>Nên bật khi dùng làm màn hình phụ</small></span><input type="checkbox" data-k="drawCursor" ${s.drawCursor ? 'checked' : ''}></label>
     <div class="field" style="margin-top:10px"><label>Chống xé/vỡ hình</label>${seg('smooth', [['auto', 'Tự động'], ['on', 'Bật'], ['off', 'Tắt']], s.smooth)}</div>
     <div class="sheet-actions"><button class="btn ghost" data-close>Đóng</button><button class="btn" data-apply>Áp dụng</button></div>`,
