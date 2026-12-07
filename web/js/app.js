@@ -3,10 +3,10 @@ import * as api from './api.js';
 import { Session, decodableCodecs, slowCodecs, markSlowCodec, clearSlowCodecs, chroma444 } from './session.js';
 import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
-import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize } from './files.js';
+import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize, localClip, saveBlobAs } from './files.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.5.1';
+const VERSION = '1.5.2';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -519,7 +519,8 @@ async function connect(h, opts = {}) {
   xfer = new FileXfer(session, api.hostBase(h));
   bindPanel(xfer, $('#xferPanel'));
   window.__xfer = xfer; // để kiểm thử tự động
-  xfer.addEventListener('clipfiles', e => showHostClip(e.detail));
+  xfer.addEventListener('clipfiles', e => hostCopiedFiles(e.detail));
+  xfer.addEventListener('clipimage', e => hostCopiedImage(e.detail));
   xfer.addEventListener('cliptext', e => hostCopiedText(e.detail));
 
   input = new InputController({
@@ -1201,6 +1202,7 @@ async function onClip(text) {
 }
 
 // ---------- Truyền file ----------
+localClip.probe(); // trang mở từ TailDesk trên chính máy này → đặt được file vào clipboard của máy
 // 1) Thả file/thư mục vào cửa sổ → đặt đúng chỗ con trỏ trên máy tính. 2) Ctrl+V file đã chép trên thiết bị → dán vào máy tính.
 // 3) Hộp thoại Truyền file: duyệt thư mục trên máy tính, gửi lên, tải về. Chép (Ctrl+C) file trên máy tính → hiện khay để tải về
 //    hoặc kéo thẳng ra màn hình của thiết bị.
@@ -1212,7 +1214,13 @@ const filesReady = () => {
 const sendResult = r => { if (r) toast(r.ok ? r.msg : 'Không gửi được: ' + r.msg, 5000); };
 const sendFail = e => toast('Không gửi được: ' + e.message, 5000);
 
-// Sự kiện dán: có file → gửi lên rồi máy tính tự dán; có chữ → đồng bộ clipboard của máy tính rồi dán.
+// Sự kiện dán (Ctrl+V trong cửa sổ TailDesk) – lấy thứ đang nằm trong clipboard của thiết bị:
+//   file/thư mục chép từ trình quản lý file → gửi lên, máy tính đặt vào clipboard dạng file rồi dán
+//   chữ → đồng bộ clipboard của máy tính rồi dán
+//   hình (chụp màn hình, "Copy image"…) → gửi lên, máy tính đặt vào clipboard dạng HÌNH rồi dán
+// Trình duyệt đưa hình trong clipboard tới dưới dạng một file image/png tên "image.png" vừa được tạo. Chép ô Excel thì có cả
+// chữ lẫn hình như vậy → ưu tiên chữ.
+const isClipImage = f => /^image\//.test(f.type) && /^image\.\w+$/.test(f.name) && Date.now() - f.lastModified < 15000;
 document.addEventListener('paste', e => {
   if (!session || !$('#sheet').classList.contains('hidden')) return;
   const fromKey = !!pasteWait;
@@ -1220,13 +1228,20 @@ document.addEventListener('paste', e => {
   clearTimeout(pasteWait); pasteWait = 0;
   e.preventDefault();
   const files = [...(e.clipboardData?.files || [])];
-  if (files.length) {
+  const t = e.clipboardData?.getData('text/plain');
+  const shot = files.length === 1 && isClipImage(files[0]) ? files[0] : null;
+  if (files.length && !shot) {
     if (!filesReady()) return;
     toast(`Đang gửi ${files.length} file sang máy tính để dán…`, 2500);
     xfer.send(filesOf(files), 'clip').then(sendResult, sendFail);
     return;
   }
-  const t = e.clipboardData?.getData('text/plain');
+  if (shot && !t) {
+    if (!filesReady()) return;
+    if (!hello?.clipImg) return toast('Máy tính đang chạy TailDesk bản cũ – cập nhật lên 1.5.2 để dán hình', 5000);
+    xfer.send([{ file: shot, rel: 'image.png' }], 'img').then(r => { if (r && !r.ok) sendResult(r); }, sendFail);
+    return;
+  }
   if (t) session.send(['clip', t]);
   if (fromKey) { session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); }
   else { session.send(['k', 'ControlLeft', 1]); session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); session.send(['k', 'ControlLeft', 0]); }
@@ -1236,6 +1251,65 @@ document.addEventListener('paste', e => {
 async function hostCopiedText(text) {
   if (!document.hasFocus() || settings.clipSync === false) return;
   try { await navigator.clipboard.writeText(text); } catch {}
+}
+
+// Hình vừa chép trên máy tính (chụp màn hình, "Copy image"…) → đặt vào clipboard của thiết bị. Không đặt được (cửa sổ không
+// được chọn, trình duyệt không cho) thì hiện khay để bấm chép hoặc tải về.
+async function hostCopiedImage(blob) {
+  if (settings.clipSync === false || !blob.size) return;
+  const write = () => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
+  try {
+    if (!document.hasFocus() || !window.ClipboardItem) throw 0;
+    await write();
+    toast('Đã chép hình từ máy tính – bấm Ctrl+V trên thiết bị này để dán', 3000);
+  } catch { showHostImage(blob, window.ClipboardItem ? write : null); }
+}
+function showHostImage(blob, write) {
+  const el = $('#hostClip'), url = URL.createObjectURL(blob);
+  el.innerHTML = `<header><b>Máy tính vừa chép một hình</b><button class="xf-x" data-close title="Ẩn">✕</button></header>
+    <img class="hc-thumb" src="${url}" alt="">
+    <div class="sheet-actions" style="margin-top:8px">${write ? '<button class="mini-btn" data-copy>Chép vào clipboard</button>' : ''}<button class="mini-btn" data-save>Tải về</button></div>`;
+  el.classList.remove('hidden');
+  el.onclick = async e => {
+    if (e.target.closest('[data-close]')) return el.classList.add('hidden');
+    if (e.target.closest('[data-copy]')) {
+      try { await write(); toast('Đã chép hình – bấm Ctrl+V để dán'); el.classList.add('hidden'); } catch (err) { toast('Trình duyệt không cho chép hình: ' + (err?.message || err)); }
+    }
+    if (e.target.closest('[data-save]')) {
+      el.classList.add('hidden');
+      saveBlobAs(blob, 'hinh-tu-may-tinh.png').then(w => w && toast(w), err => toast('Không lưu được hình: ' + err.message));
+    }
+  };
+  clearTimeout(showHostClip.t);
+  showHostClip.t = setTimeout(() => { if (!el.matches(':hover')) el.classList.add('hidden'); }, 30000);
+}
+
+// File/thư mục vừa chép trên máy tính. Thiết bị nào cũng hiện khay để tải về. Riêng cửa sổ TailDesk trên Windows (localClip)
+// còn đặt được thẳng vào clipboard của máy này để Ctrl+V như bình thường: tự làm khi tổng dung lượng nhỏ, lớn hơn thì chờ
+// người dùng bấm (để không tự tải hàng trăm MB chỉ vì ai đó chép file trên máy tính).
+const AUTO_CLIP_BYTES = 30 << 20;
+let localSetKey = '', localJob = 0;
+const clipKey = files => files.map(f => `${f.name}:${f.dir ? 'd' : f.size}`).join('|');
+function hostCopiedFiles(files) {
+  if (localClip.ok && clipKey(files) === localSetKey) return; // chính các file TailDesk vừa đặt vào clipboard máy này
+  showHostClip(files);
+  if (!localClip.ok || settings.clipSync === false) return;
+  if (files.every(f => !f.dir) && files.reduce((s, f) => s + f.size, 0) <= AUTO_CLIP_BYTES) copyToLocalClipboard(files);
+}
+async function copyToLocalClipboard(files) {
+  if (!filesReady()) return;
+  const job = ++localJob, el = $('#hostClip'), note = t => { const n = el.querySelector('.hc-state'); if (n && job === localJob) n.textContent = t; };
+  note('Đang chép vào clipboard của máy này…');
+  try {
+    await xfer.toLocalClipboard(files);
+    if (job !== localJob) return;
+    localSetKey = clipKey(files);
+    note('Đã nằm trong clipboard của máy này – bấm Ctrl+V để dán.');
+    toast(`Đã chép ${files.length > 1 ? files.length + ' mục' : files[0].name} từ máy tính – bấm Ctrl+V trên máy này để dán`, 4500);
+  } catch (e) {
+    note('Không chép được vào clipboard: ' + e.message);
+    if (e.message !== 'Đã huỷ') toast('Không chép được vào clipboard: ' + e.message, 5000);
+  }
 }
 
 // Thả file vào màn hình điều khiển.
@@ -1299,15 +1373,16 @@ function showHostClip(files) {
   const el = $('#hostClip');
   if (!files?.length) return el.classList.add('hidden');
   el.innerHTML = `<header><b>Máy tính vừa chép ${files.length > 1 ? files.length + ' mục' : '1 mục'}</b>
-      ${files.length > 1 ? '<button class="mini-btn" data-all>Tải tất cả</button>' : ''}<button class="xf-x" data-close title="Ẩn">✕</button></header>
+      ${localClip.ok ? '<button class="mini-btn" data-clipall title="Đặt vào clipboard của máy này để Ctrl+V">Chép vào clipboard</button>' : ''}${files.length > 1 ? '<button class="mini-btn" data-all>Tải tất cả</button>' : ''}<button class="xf-x" data-close title="Ẩn">✕</button></header>
     <div class="hc-files">${files.slice(0, 8).map((f, i) => `<div class="hc-file" data-i="${i}"><span>${fileIcon(f)} ${esc(f.name)}</span><small>${f.dir ? 'thư mục → .zip' : fmtSize(f.size)}</small><button class="mini-btn" data-get="${i}">Tải về</button></div>`).join('')}</div>
     ${files.length > 8 ? `<div class="hc-note">và ${files.length - 8} mục khác (bấm Tải tất cả)</div>` : ''}
-    <div class="hc-note">${window.TailDeskNative ? 'File được lưu vào thư mục Tải xuống.' : 'Bấm Tải về, hoặc kéo tên file ra màn hình/thư mục của thiết bị này.'}</div>`;
+    <div class="hc-note hc-state">${window.TailDeskNative ? 'File được lưu vào thư mục Tải xuống.' : localClip.ok ? 'Bấm “Chép vào clipboard” rồi Ctrl+V trên máy này, hoặc Tải về.' : 'Bấm Tải về, hoặc kéo tên file ra màn hình/thư mục của thiết bị này. (Trình duyệt không cho trang web đặt file vào clipboard của thiết bị.)'}</div>`;
   el.classList.remove('hidden');
   el.querySelectorAll('.hc-file').forEach(r => { if (!window.TailDeskNative) makeDraggable(r, files[+r.dataset.i]); });
   const get = f => xfer?.download(f).then(it => toast(`${it.name}: ${it.msg}`), e => e.message !== 'Đã huỷ' && toast('Không tải được: ' + e.message, 5000));
   el.onclick = e => {
     if (e.target.closest('[data-close]')) return el.classList.add('hidden');
+    if (e.target.closest('[data-clipall]')) return copyToLocalClipboard(files);
     const g = e.target.closest('[data-get]');
     if (g) { if (filesReady()) get(files[+g.dataset.get]); return; }
     if (e.target.closest('[data-all]') && filesReady()) { files.forEach(get); el.classList.add('hidden'); }

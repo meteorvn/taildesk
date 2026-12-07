@@ -34,7 +34,14 @@ func (a *App) routes() http.Handler {
 
 	// --- API công khai (LAN/Tailscale) ---
 	mux.HandleFunc("GET /api/info", a.handleInfo)
-	mux.HandleFunc("GET /api/dl/{tok}/{name}", a.handleDownload) // link tải file (truyền file, kéo ra ngoài)
+	mux.HandleFunc("GET /api/dl/{tok}/{name}", a.handleDownload)
+	// Clipboard của CHÍNH máy này (cửa sổ "Kết nối tới máy khác" dùng để đặt file nhận được vào clipboard) – chỉ trang mở
+	// tại máy này gọi được.
+	mux.HandleFunc("GET /api/admin/clip/caps", a.admin(a.localClipCaps))
+	mux.HandleFunc("POST /api/admin/clip/begin", a.admin(a.localClipBegin))
+	mux.HandleFunc("POST /api/admin/clip/chunk", a.admin(a.localClipChunk))
+	mux.HandleFunc("POST /api/admin/clip/commit", a.admin(a.localClipCommit))
+	mux.HandleFunc("POST /api/admin/clip/abort", a.admin(a.localClipAbort)) // link tải file (truyền file, kéo ra ngoài)
 	mux.HandleFunc("POST /api/pair", a.handlePair)
 	mux.HandleFunc("POST /api/session", a.handleSession)
 

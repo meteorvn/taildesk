@@ -3,6 +3,7 @@
 package platform
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -22,6 +23,8 @@ var (
 	clipFiles []string
 	clipSeq   atomic.Uint32
 	clipStamp string
+	clipImg   []byte
+	imgStamp  string
 )
 
 func testHome() string {
@@ -45,7 +48,7 @@ func testLog(line string) {
 
 func SetClipboard(s string) bool {
 	clipMu.Lock()
-	clipText, clipFiles = s, nil
+	clipText, clipFiles, clipImg = s, nil, nil
 	clipMu.Unlock()
 	clipSeq.Add(1)
 	testLog("text " + s)
@@ -107,12 +110,51 @@ func ClipboardSeq() uint32 {
 			clipMu.Unlock()
 		}
 	}
+	if testDir() != "" { // file clipimage.png giả lập việc người dùng chép một hình trên máy tính
+		if st, err := os.Stat(filepath.Join(testDir(), "clipimage.png")); err == nil {
+			if stamp := st.ModTime().String() + fmt.Sprint(st.Size()); stamp != imgStamp {
+				if b, err := os.ReadFile(filepath.Join(testDir(), "clipimage.png")); err == nil {
+					clipMu.Lock()
+					imgStamp, clipImg, clipFiles, clipText = stamp, b, nil, ""
+					clipMu.Unlock()
+					clipSeq.Add(1)
+				}
+			}
+		}
+	}
 	return clipSeq.Load()
+}
+
+func ClipboardImage() []byte {
+	clipMu.Lock()
+	defer clipMu.Unlock()
+	return clipImg
+}
+
+// SetClipboardImage: bản chạy thử vẫn chuyển PNG → DIB → PNG để kiểm tra đúng đường xử lý của Windows.
+func SetClipboardImage(pngData []byte) error {
+	dib, err := PNGToDIB(pngData)
+	if err != nil {
+		return err
+	}
+	back, err := DIBToPNG(dib)
+	if err != nil {
+		return err
+	}
+	clipMu.Lock()
+	clipImg, clipFiles, clipText = back, nil, ""
+	clipMu.Unlock()
+	clipSeq.Add(1)
+	if testDir() != "" {
+		os.WriteFile(filepath.Join(testDir(), "clipboard-image.png"), back, 0o644)
+	}
+	testLog(fmt.Sprintf("image %d", len(pngData)))
+	return nil
 }
 
 func SetClipboardFiles(paths []string) error {
 	clipMu.Lock()
-	clipFiles, clipText = append([]string{}, paths...), ""
+	clipFiles, clipText, clipImg = append([]string{}, paths...), "", nil
 	clipMu.Unlock()
 	clipSeq.Add(1)
 	testLog("files " + strings.Join(paths, "|"))

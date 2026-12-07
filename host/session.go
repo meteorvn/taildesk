@@ -691,7 +691,7 @@ func (s *Session) sendMonitors() {
 		"nowKbps": eff.Kbps, "nowFps": eff.FPS, "abr": s.abr.on, "path": s.path, "relay": s.relay,
 		"mode": s.settings.Mode, "pen": platform.PenSupported(), "touch": platform.PenSupported(), "host": s.app.cfg.Get().Name,
 		"caps": mediaCaps(), "audioOut": s.settings.AudioOut, "priv": platform.IntegrityNote(),
-		"vdMax": vdMax, "vdCount": vdCount, "virtual": s.vdisplay != nil, "files": 1,
+		"vdMax": vdMax, "vdCount": vdCount, "virtual": s.vdisplay != nil, "files": 1, "clipImg": 1,
 		"crd": s.crd.Load(), "c444": s.settings.c444,
 	}
 	s.mu.Unlock()

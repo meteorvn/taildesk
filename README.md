@@ -40,7 +40,9 @@ Phần mềm được tối ưu độ trễ cho chơi game và giữ màu đúng
 - **Clipboard** văn bản chép qua lại hai chiều. Từ 1.5.0: bấm Ctrl+V trên thiết bị sẽ dán nội dung clipboard *của thiết bị*; chép chữ trên máy tính thì clipboard của thiết bị tự nhận theo.
 - **Truyền file** (từ 1.5.0), ba cách:
   - *Kéo thả vào cửa sổ TailDesk*: file/thư mục được đặt đúng chỗ con trỏ – thả lên Màn hình nền thì lưu vào Màn hình nền, thả vào cửa sổ thư mục thì dán vào thư mục đó, thả vào ứng dụng (Zalo, Outlook, Teams…) thì dán như Ctrl+V.
-  - *Copy – paste*: chép file trên thiết bị rồi bấm Ctrl+V trong cửa sổ TailDesk → file được dán vào chỗ đang mở trên máy tính. Chép (Ctrl+C) file/thư mục trên máy tính → góc màn hình thiết bị hiện khay "Máy tính vừa chép…" để tải về, hoặc kéo tên file từ khay ra màn hình/thư mục của thiết bị (Chrome trên máy tính).
+  - *Copy – paste* (hình và file từ 1.5.2 đi được cả hai chiều):
+    - Thiết bị → máy tính: chép file, thư mục, hình (chụp màn hình, “Copy image”) hoặc chữ trên thiết bị rồi bấm Ctrl+V trong cửa sổ TailDesk. File được dán dạng file, hình được dán dạng hình (vào Paint, Word, khung chat…), chữ dạng chữ.
+    - Máy tính → thiết bị: chữ và hình vừa chép trên máy tính tự vào clipboard của thiết bị, Ctrl+V là dán. File/thư mục: với cửa sổ TailDesk trên Windows (“Kết nối tới máy khác”), file nhỏ (tổng ≤ 30 MB) tự vào clipboard của máy đang ngồi, lớn hơn hoặc là thư mục thì bấm “Chép vào clipboard” trên khay rồi Ctrl+V. Trên trình duyệt/Chromebook/Android, trình duyệt không cho trang web đặt file vào clipboard nên dùng khay “Máy tính vừa chép…” để tải về hoặc kéo ra.
   - *Hộp thoại Truyền file* (nút trên thanh công cụ): duyệt thư mục của máy tính, gửi file/cả thư mục lên, tải file hoặc cả thư mục (nén .zip) về.
   - Không cho truyền file khi máy tính đang khoá hoặc chưa có ai đăng nhập. Ở chế độ dịch vụ, file được đọc/ghi bằng quyền của người đang đăng nhập.
 - **Thêm màn hình phụ**: khi kết nối, chọn xem màn hình có sẵn hoặc thêm một màn hình ảo đúng độ phân giải của thiết bị. Màn hình ảo tự gỡ khi ngắt kết nối (cần mục "Màn hình ảo" trong bộ cài, dùng Parsec Virtual Display Driver).
@@ -160,7 +162,7 @@ scripts/         Script đóng gói
 
 ## Giới hạn hiện tại
 - Màn hình bảo mật của Windows (hộp UAC, màn hình khoá, Ctrl+Alt+Del) hiện màu đen vì TailDesk chạy trong phiên người dùng. Hãy dùng nút "Task Mgr" thay cho Ctrl+Alt+Del.
-- Truyền file: trình duyệt không cho trang web đặt file vào clipboard của thiết bị, nên file chép trên máy tính được nhận qua khay tải về (không dán thẳng bằng Ctrl+V trên thiết bị). Kéo file từ cửa sổ thư mục *bên trong* hình máy tính ra ngoài cũng không làm được; dùng khay hoặc hộp thoại. Ứng dụng Android chưa nhận file kéo thả/dán từ ứng dụng khác – dùng hộp thoại Truyền file.
+- Truyền file: trình duyệt không cho trang web đặt file vào clipboard của thiết bị, nên trên trình duyệt/Chromebook/Android file chép trên máy tính được nhận qua khay tải về (không dán thẳng bằng Ctrl+V). Cửa sổ TailDesk trên Windows thì dán thẳng được vì nhờ TailDesk tại máy đó đặt clipboard. Kéo file từ cửa sổ thư mục *bên trong* hình máy tính ra ngoài cũng không làm được; dùng khay hoặc hộp thoại. Ứng dụng Android chưa nhận file kéo thả/dán từ ứng dụng khác – dùng hộp thoại Truyền file.
 - Khi gặp lỗi nhập liệu: bật “Thông số” trên thanh công cụ. Dòng “Điều khiển” cho biết kênh điều khiển có mở không, thiết bị đã gửi bao nhiêu lệnh và máy tính đã nhận bao nhiêu.
 - Màn hình ảo: mọi bước (cắm, Windows nhận, ổn định, bị rút) đều ghi trong Nhật ký hoạt động của máy tính với dòng bắt đầu bằng “Màn hình ảo:”.
 - Camera ảo dùng chuẩn DirectShow: Zoom, Chrome/Edge (Meet), Discord và OBS đều thấy. Riêng ứng dụng Camera và Teams bản mới của Windows 11 có thể không thấy.

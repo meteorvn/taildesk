@@ -217,3 +217,4 @@ body.lite .backdrop { background: #000b; }
 .fx-row .fx-i { width: 20px; text-align: center; }
 .fx-row.dir .fx-n { cursor: pointer; }
 .fx-empty { color: var(--muted); padding: 18px; text-align: center; font-size: 13px; }
+.hc-thumb { display: block; max-width: 100%; max-height: 160px; border-radius: 8px; border: 1px solid var(--line); background: #fff; }

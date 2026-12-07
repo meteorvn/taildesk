@@ -37,9 +37,10 @@ import (
 //	Khác: list (duyệt thư mục), url (link tải để kéo file ra ngoài), cancel, và "clipfiles" (máy tính báo vừa có file được chép).
 
 const (
-	fileChunk   = 32 << 10
-	fileBufHigh = 4 << 20
-	fileBufLow  = 1 << 20
+	maxClipImage = 48 << 20 // hình trong clipboard lớn hơn mức này thì không tự đồng bộ
+	fileChunk    = 32 << 10
+	fileBufHigh  = 4 << 20
+	fileBufLow   = 1 << 20
 )
 
 type fileUpload struct {
@@ -73,8 +74,10 @@ type fileXfer struct {
 	gets    map[uint32]chan struct{}
 	low     chan struct{}
 	closed  chan struct{}
-	ownSeq  uint32   // số thứ tự clipboard do chính TailDesk đặt (không báo lại cho thiết bị)
-	ownSet  []string // danh sách file TailDesk vừa đặt vào clipboard
+	ownSeq  uint32        // số thứ tự clipboard do chính TailDesk đặt (không báo lại cho thiết bị)
+	ownSet  []string      // danh sách file TailDesk vừa đặt vào clipboard
+	imgStop chan struct{} // dừng lượt gửi hình đang dở
+	imgSeq  uint32
 }
 
 func (s *Session) attachFileChannel(dc *webrtc.DataChannel) {
@@ -193,7 +196,7 @@ func (x *fileXfer) startBatch(id int64, dest, dir string) {
 		if b.dir == "" {
 			b.staging = true
 		}
-	case "clip":
+	case "clip", "img": // img: một hình (PNG) chép từ clipboard của thiết bị → đặt vào clipboard máy tính dạng hình rồi dán
 		b.staging = true
 	default:
 		x.fail(id, "b", errors.New("không rõ nơi lưu"))
@@ -269,6 +272,10 @@ func (x *fileXfer) put(bid int64, id uint32, name string, size int64) {
 	x.mu.Unlock()
 	if b == nil {
 		x.fail(id, "id", errors.New("đợt gửi không tồn tại"))
+		return
+	}
+	if b.dest == "img" && (size > maxClipImage || b.files >= 1) {
+		x.fail(id, "id", errors.New("hình quá lớn"))
 		return
 	}
 	rel, err := cleanRel(name)
@@ -397,6 +404,10 @@ func (x *fileXfer) finishBatch(bid int64) {
 			x.reply(map[string]any{"op": "done", "b": bid, "ok": false, "msg": why})
 			return
 		}
+		if b.dest == "img" {
+			x.finishImage(bid, b)
+			return
+		}
 		if err := platform.SetClipboardFiles(b.tops); err != nil {
 			x.reply(map[string]any{"op": "done", "b": bid, "ok": false, "msg": err.Error()})
 			return
@@ -409,13 +420,7 @@ func (x *fileXfer) finishBatch(bid int64) {
 			platform.FocusWindow(b.hwnd)
 			time.Sleep(120 * time.Millisecond)
 		}
-		x.s.inj.KeyCode("ControlLeft", false)
-		x.s.inj.KeyCode("ControlRight", false)
-		time.Sleep(30 * time.Millisecond)
-		x.s.inj.KeyCode("ControlLeft", true)
-		x.s.inj.KeyCode("KeyV", true)
-		x.s.inj.KeyCode("KeyV", false)
-		x.s.inj.KeyCode("ControlLeft", false)
+		x.pasteKey()
 		switch b.kind {
 		case "explorer":
 			msg = "Đã dán vào thư mục đang mở"
@@ -428,6 +433,81 @@ func (x *fileXfer) finishBatch(bid int64) {
 	}
 	x.s.app.logf("Phiên %s: nhận %d file (%s)", x.s.ID, b.files, b.dest)
 	x.reply(map[string]any{"op": "done", "b": bid, "ok": true, "msg": msg, "n": b.files})
+}
+
+// finishImage: hình chép từ thiết bị đã nhận xong → đặt vào clipboard của máy tính dưới dạng HÌNH (không phải file) để dán
+// được vào Paint, Word, Photoshop, khung chat… rồi bấm Ctrl+V.
+func (x *fileXfer) finishImage(bid int64, b *fileBatch) {
+	defer platform.AsUser(func() error { return os.RemoveAll(b.dir) })
+	fail := func(msg string) { x.reply(map[string]any{"op": "done", "b": bid, "ok": false, "msg": msg}) }
+	if len(b.tops) != 1 {
+		fail("không nhận được hình")
+		return
+	}
+	var data []byte
+	err := platform.AsUser(func() (e error) { data, e = os.ReadFile(b.tops[0]); return })
+	if err == nil {
+		err = platform.SetClipboardImage(data)
+	}
+	if err != nil {
+		fail("không đặt được hình vào clipboard: " + err.Error())
+		return
+	}
+	x.mu.Lock()
+	x.ownSeq, x.ownSet = platform.ClipboardSeq(), nil
+	x.mu.Unlock()
+	x.pasteKey()
+	x.s.app.logf("Phiên %s: nhận 1 hình từ clipboard của thiết bị (%d KB)", x.s.ID, len(data)/1024)
+	x.reply(map[string]any{"op": "done", "b": bid, "ok": true, "msg": "Đã dán hình vào máy tính", "n": 1, "quiet": true})
+}
+
+// pasteKey bấm Ctrl+V trên máy tính.
+func (x *fileXfer) pasteKey() {
+	x.s.inj.KeyCode("ControlLeft", false)
+	x.s.inj.KeyCode("ControlRight", false)
+	time.Sleep(30 * time.Millisecond)
+	x.s.inj.KeyCode("ControlLeft", true)
+	x.s.inj.KeyCode("KeyV", true)
+	x.s.inj.KeyCode("KeyV", false)
+	x.s.inj.KeyCode("ControlLeft", false)
+}
+
+// sendImage gửi hình vừa được chép trên máy tính sang thiết bị (để thiết bị đặt vào clipboard của nó).
+func (x *fileXfer) sendImage(data []byte) {
+	stop := make(chan struct{})
+	x.mu.Lock()
+	if x.imgStop != nil { // hình trước chưa gửi xong mà đã có hình mới → bỏ hình cũ
+		close(x.imgStop)
+	}
+	x.imgStop = stop
+	x.imgSeq++
+	id := 0x80000000 | x.imgSeq // dải mã riêng, không trùng mã do thiết bị đặt
+	x.mu.Unlock()
+	defer func() {
+		x.mu.Lock()
+		if x.imgStop == stop {
+			x.imgStop = nil
+		}
+		x.mu.Unlock()
+	}()
+	x.reply(map[string]any{"op": "clipimg", "id": id, "size": len(data)})
+	buf := make([]byte, 4+fileChunk)
+	binary.BigEndian.PutUint32(buf, id)
+	for off := 0; off < len(data); off += fileChunk {
+		n := copy(buf[4:], data[off:])
+		if !x.waitBuffer(stop) {
+			return
+		}
+		select {
+		case <-stop:
+			return
+		default:
+		}
+		if x.dc.Send(buf[:4+n]) != nil {
+			return
+		}
+	}
+	x.reply(map[string]any{"op": "end", "id": id, "size": len(data)})
 }
 
 func (x *fileXfer) cancel(id uint32) {
@@ -745,6 +825,9 @@ func (x *fileXfer) watchClipboard() {
 		if seq == last {
 			continue
 		}
+		// Chờ chương trình vừa chép ghi xong mọi dạng dữ liệu (và các phần mềm theo dõi clipboard đọc xong) rồi mới đọc.
+		time.Sleep(80 * time.Millisecond)
+		seq = platform.ClipboardSeq()
 		last = seq
 		if ok, _ := platform.FileAccess(); !ok {
 			continue
@@ -775,9 +858,18 @@ func (x *fileXfer) watchClipboard() {
 			}
 			continue
 		}
-		if txt := platform.GetClipboard(); txt != "" && txt != x.s.lastClip.Load() {
-			x.s.lastClip.Store(txt)
-			x.reply(map[string]any{"op": "cliptext", "text": txt})
+		txt := platform.GetClipboard()
+		if txt != "" {
+			if txt != x.s.lastClip.Load() {
+				x.s.lastClip.Store(txt)
+				x.reply(map[string]any{"op": "cliptext", "text": txt})
+			}
+			continue
+		}
+		// Không có file, không có chữ → xem có hình không (chụp màn hình, "Copy image"…). Có cả chữ lẫn hình (vd chép ô
+		// Excel) thì chữ được ưu tiên như trên.
+		if img := platform.ClipboardImage(); len(img) > 0 && len(img) <= maxClipImage {
+			go x.sendImage(img)
 		}
 	}
 }

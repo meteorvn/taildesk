@@ -7,6 +7,7 @@ import (
 	"runtime"
 	"strings"
 	"syscall"
+	"time"
 	"unicode/utf16"
 	"unsafe"
 
@@ -33,7 +34,125 @@ var (
 	cfPreferredDropEffect          uintptr
 )
 
-const cfHDROP = 15
+const (
+	cfHDROP = 15
+	cfDIB   = 8
+)
+
+var (
+	procGlobalSize = kernel32.NewProc("GlobalSize")
+	cfPNG          uintptr
+)
+
+// openClipboard mở clipboard cho luồng hiện tại. Windows gắn clipboard đang mở với đúng MỘT luồng hệ điều hành: mọi lệnh
+// đọc/ghi và lệnh đóng phải gọi từ chính luồng đó. Go có thể chuyển một goroutine sang luồng khác giữa hai lệnh gọi (dễ
+// xảy ra khi máy đang bận truyền hình) – khi đó lệnh ghi thất bại trong im lặng, clipboard giữ nguyên nội dung cũ và còn
+// bị treo ở trạng thái "đang mở". Vì vậy phải ghim goroutine vào luồng cho tới khi đóng. Clipboard cũng hay bận trong
+// tích tắc ngay sau khi có chương trình vừa chép (lịch sử clipboard, phần mềm quản lý clipboard…) → thử lại vài lần.
+func openClipboard() bool {
+	runtime.LockOSThread()
+	for i := 0; i < 12; i++ {
+		if r, _, _ := procOpenClipboard.Call(0); r != 0 {
+			return true
+		}
+		time.Sleep(25 * time.Millisecond)
+	}
+	runtime.UnlockOSThread()
+	return false
+}
+
+func closeClipboard() {
+	procCloseClipboard.Call()
+	runtime.UnlockOSThread()
+}
+
+func pngFormat() uintptr {
+	if cfPNG == 0 {
+		p, _ := syscall.UTF16PtrFromString("PNG")
+		cfPNG, _, _ = procRegisterClipboardFormatW.Call(uintptr(unsafe.Pointer(p)))
+	}
+	return cfPNG
+}
+
+// globalBytes chép nội dung một khối nhớ của clipboard ra.
+func globalBytes(h uintptr) []byte {
+	if h == 0 {
+		return nil
+	}
+	n, _, _ := procGlobalSize.Call(h)
+	if n == 0 || n > 512<<20 {
+		return nil
+	}
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		return nil
+	}
+	defer procGlobalUnlock.Call(h)
+	out := make([]byte, n)
+	copy(out, unsafe.Slice((*byte)(unsafe.Pointer(p)), n))
+	return out
+}
+
+// setGlobal đặt một khối dữ liệu vào clipboard (đang mở) dưới dạng format.
+func setGlobal(format uintptr, data []byte) bool {
+	h, _, _ := procGlobalAlloc.Call(0x0002 /*GMEM_MOVEABLE*/, uintptr(len(data)))
+	if h == 0 {
+		return false
+	}
+	p, _, _ := procGlobalLock.Call(h)
+	if p == 0 {
+		return false
+	}
+	copy(unsafe.Slice((*byte)(unsafe.Pointer(p)), len(data)), data)
+	procGlobalUnlock.Call(h)
+	r, _, _ := procSetClipboardData.Call(format, h)
+	return r != 0
+}
+
+// ClipboardImage trả về hình đang nằm trong clipboard (vd vừa chụp màn hình, "Copy image") ở dạng PNG; nil nếu không có.
+func ClipboardImage() []byte {
+	hasPNG, _, _ := procIsClipboardFormatAvailable.Call(pngFormat())
+	hasDIB, _, _ := procIsClipboardFormatAvailable.Call(cfDIB)
+	if hasPNG == 0 && hasDIB == 0 {
+		return nil
+	}
+	if !openClipboard() {
+		return nil
+	}
+	defer closeClipboard()
+	if hasPNG != 0 {
+		h, _, _ := procGetClipboardData.Call(pngFormat())
+		if b := globalBytes(h); len(b) > 8 && string(b[1:4]) == "PNG" {
+			return b
+		}
+	}
+	h, _, _ := procGetClipboardData.Call(cfDIB)
+	if out, err := DIBToPNG(globalBytes(h)); err == nil {
+		return out
+	}
+	return nil
+}
+
+// SetClipboardImage đặt một hình (PNG) vào clipboard như khi chụp màn hình/"Copy image": bản bitmap (CF_DIB) cho mọi ứng
+// dụng và bản PNG gốc cho ứng dụng hiểu độ trong suốt.
+func SetClipboardImage(pngData []byte) error {
+	dib, err := PNGToDIB(pngData)
+	if err != nil {
+		return err
+	}
+	if !openClipboard() {
+		return errors.New("clipboard đang bận")
+	}
+	defer closeClipboard()
+	procEmptyClipboard.Call()
+	if !setGlobal(cfDIB, dib) {
+		return errors.New("không đặt được hình vào clipboard")
+	}
+	if string(pngData[1:4]) == "PNG" {
+		setGlobal(pngFormat(), pngData)
+	}
+	return nil
+}
 
 func preferredDropEffect() uintptr {
 	if cfPreferredDropEffect == 0 {
@@ -155,10 +274,10 @@ func SetClipboardFiles(paths []string) error {
 	u = append(u, 0)
 	const hdr = 20 // DROPFILES: pFiles, pt.x, pt.y, fNC, fWide
 	size := hdr + len(u)*2
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	if !openClipboard() {
 		return errors.New("clipboard đang bận")
 	}
-	defer procCloseClipboard.Call()
+	defer closeClipboard()
 	procEmptyClipboard.Call()
 	h, _, _ := procGlobalAlloc.Call(0x0042 /*GMEM_MOVEABLE|GMEM_ZEROINIT*/, uintptr(size))
 	if h == 0 {
@@ -190,10 +309,10 @@ func ClipboardFiles() []string {
 	if r, _, _ := procIsClipboardFormatAvailable.Call(cfHDROP); r == 0 {
 		return nil
 	}
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	if !openClipboard() {
 		return nil
 	}
-	defer procCloseClipboard.Call()
+	defer closeClipboard()
 	h, _, _ := procGetClipboardData.Call(cfHDROP)
 	if h == 0 {
 		return nil

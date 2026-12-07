@@ -58,6 +58,15 @@ export class FileXfer extends EventTarget {
       case 'meta': return this.downs.get(m.id)?.meta(m);
       case 'end': return this.downs.get(m.id)?.end(m);
       case 'clipfiles': return this.dispatchEvent(new CustomEvent('clipfiles', { detail: m.files }));
+      case 'clipimg': { // máy tính vừa chép một hình → nhận các gói rồi báo cho ứng dụng đặt vào clipboard của thiết bị
+        if (this.imgId) this.downs.delete(this.imgId);
+        const id = this.imgId = m.id, chunks = [];
+        this.downs.set(id, {
+          meta() {}, chunk: d => chunks.push(d), fail: () => this.downs.delete(id),
+          end: () => { this.downs.delete(id); this.dispatchEvent(new CustomEvent('clipimage', { detail: new Blob(chunks, { type: 'image/png' }) })); },
+        });
+        return;
+      }
       case 'cliptext': return this.dispatchEvent(new CustomEvent('cliptext', { detail: m.text }));
       case 'err':
         if (m.b != null) { this.settle('b' + m.b, null, m.msg); this.settle('d' + m.b, null, m.msg); }
@@ -138,11 +147,12 @@ export class FileXfer extends EventTarget {
 
   // ---------- Tải file từ máy tính về ----------
   // Gọi ngay trong lúc người dùng bấm (để trình duyệt cho mở hộp thoại lưu file khi file lớn).
-  download(entry) {
+  // sinkOverride: nơi ghi khác mặc định (vd clipboard của máy này – xem localClip).
+  download(entry, sinkOverride) {
     const id = this.seq++;
     const it = { up: false, name: entry.name + (entry.dir ? '.zip' : ''), total: entry.dir ? -1 : entry.size, done: 0, state: 'run' };
     this.items.push(it); this.changed();
-    const sinkP = pickSink(it.name, it.total);
+    const sinkP = sinkOverride ? Promise.resolve(sinkOverride) : pickSink(it.name, it.total);
     const chunks = [];
     let sink = null, queue = Promise.resolve(), resolve, reject;
     const finished = new Promise((a, b) => { resolve = a; reject = b; });
@@ -176,6 +186,22 @@ export class FileXfer extends EventTarget {
       this.ctrl({ op: 'get', id, path: entry.path });
     });
     return finished;
+  }
+  // Nhận các file/thư mục vừa được chép (Ctrl+C) trên máy tính rồi đặt vào clipboard của máy này (chỉ khi localClip.ok).
+  async toLocalClipboard(files) {
+    const b = await localClip.begin();
+    try {
+      const used = new Set(), unzip = [];
+      for (const f of files) {
+        const base = f.name + (f.dir ? '.zip' : '');
+        let name = base, k = 2;
+        while (used.has(name.toLowerCase())) name = base.replace(/(\.[^.]*)?$/, ` (${k++})$1`);
+        used.add(name.toLowerCase());
+        if (f.dir) unzip.push(name); // thư mục tới ở dạng .zip → máy này giải nén lại thành thư mục
+        await this.download(f, localClip.sink(b, name));
+      }
+      return await localClip.commit(b, unzip);
+    } catch (e) { localClip.abort(b); throw e; }
   }
   onChunk(data) {
     const id = new DataView(data).getUint32(0);
@@ -231,6 +257,17 @@ function saveBlob(blob, name) {
   setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 60000);
 }
 
+// Lưu một khối dữ liệu đã có sẵn (vd hình nhận từ clipboard của máy tính) thành file trên thiết bị.
+export async function saveBlobAs(blob, name) {
+  const sink = await pickSink(name, blob.size);
+  if (sink === false) return '';
+  if (!sink) { saveBlob(blob, name); return 'Đã tải về'; }
+  const buf = await blob.arrayBuffer();
+  for (let i = 0; i < buf.byteLength; i += 512 << 10) await sink.write(buf.slice(i, i + (512 << 10)));
+  await sink.close();
+  return sink.where;
+}
+
 // Lấy danh sách file (kể cả trong thư mục) từ một lần thả. Phải gọi ngay trong sự kiện drop.
 export function dropEntries(dt) {
   const roots = [...(dt.items || [])].filter(i => i.kind === 'file').map(i => i.webkitGetAsEntry?.()).filter(Boolean);
@@ -283,3 +320,31 @@ export function bindPanel(xfer, el) {
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+// Clipboard file của chính máy này. Chỉ có khi trang được mở từ TailDesk đang chạy trên máy này (cửa sổ "Kết nối tới máy
+// khác" trên Windows): trình duyệt không cho trang web đặt file vào clipboard, nên trang nhờ TailDesk tại chỗ làm việc đó.
+export const localClip = {
+  ok: false,
+  async probe() {
+    if (!/^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)) return false;
+    try { const r = await fetch('/api/admin/clip/caps'); this.ok = r.ok && !!(await r.json()).files; } catch {}
+    return this.ok;
+  },
+  async post(path, body) {
+    const r = await fetch('/api/admin/clip/' + path, { method: 'POST', body });
+    if (!r.ok) throw new Error((await r.text()).trim() || 'Lỗi ' + r.status);
+    return r.json();
+  },
+  async begin() { return (await this.post('begin')).b; },
+  sink(b, name) {
+    let buf = [], n = 0, created = false;
+    const flush = async force => {
+      if (!n && !(force && !created)) return; // file rỗng vẫn phải được tạo
+      const body = new Blob(buf); buf = []; n = 0; created = true;
+      await this.post(`chunk?b=${b}&name=${encodeURIComponent(name)}`, body);
+    };
+    return { where: 'Đã nhận', write: async d => { buf.push(d); n += d.byteLength; if (n >= 2 << 20) await flush(); }, close: () => flush(true), abort() {} };
+  },
+  commit(b, unzip) { return this.post('commit?b=' + b, JSON.stringify({ unzip })); },
+  abort(b) { return this.post('abort?b=' + b).catch(() => {}); },
+};

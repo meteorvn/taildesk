@@ -441,10 +441,10 @@ func clamp(v, lo, hi int) int {
 // SetClipboard đặt văn bản vào clipboard của host.
 func SetClipboard(s string) bool {
 	u := utf16.Encode([]rune(s + "\x00"))
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	if !openClipboard() {
 		return false
 	}
-	defer procCloseClipboard.Call()
+	defer closeClipboard()
 	procEmptyClipboard.Call()
 	h, _, _ := procGlobalAlloc.Call(0x0002 /*GMEM_MOVEABLE*/, uintptr(len(u)*2))
 	if h == 0 {
@@ -463,10 +463,10 @@ func SetClipboard(s string) bool {
 
 // GetClipboard đọc văn bản trong clipboard của host.
 func GetClipboard() string {
-	if r, _, _ := procOpenClipboard.Call(0); r == 0 {
+	if !openClipboard() {
 		return ""
 	}
-	defer procCloseClipboard.Call()
+	defer closeClipboard()
 	h, _, _ := procGetClipboardData.Call(13)
 	if h == 0 {
 		return ""
