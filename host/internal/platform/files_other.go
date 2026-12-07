@@ -25,6 +25,7 @@ var (
 	clipStamp string
 	clipImg   []byte
 	imgStamp  string
+	txtStamp  string
 )
 
 func testHome() string {
@@ -108,6 +109,14 @@ func ClipboardSeq() uint32 {
 				clipSeq.Add(1)
 			}
 			clipMu.Unlock()
+		}
+	}
+	if testDir() != "" { // file cliptext.txt giả lập việc người dùng chép chữ trên máy tính
+		if b, err := os.ReadFile(filepath.Join(testDir(), "cliptext.txt")); err == nil && string(b) != txtStamp {
+			clipMu.Lock()
+			txtStamp, clipText, clipFiles, clipImg = string(b), string(b), nil, nil
+			clipMu.Unlock()
+			clipSeq.Add(1)
 		}
 	}
 	if testDir() != "" { // file clipimage.png giả lập việc người dùng chép một hình trên máy tính

@@ -461,6 +461,13 @@ func (x *fileXfer) finishImage(bid int64, b *fileBatch) {
 	x.reply(map[string]any{"op": "done", "b": bid, "ok": true, "msg": "Đã dán hình vào máy tính", "n": 1, "quiet": true})
 }
 
+// markOwn ghi nhận lần đổi clipboard vừa rồi là do TailDesk đặt (không báo ngược lại cho thiết bị).
+func (x *fileXfer) markOwn() {
+	x.mu.Lock()
+	x.ownSeq, x.ownSet = platform.ClipboardSeq(), nil
+	x.mu.Unlock()
+}
+
 // pasteKey bấm Ctrl+V trên máy tính.
 func (x *fileXfer) pasteKey() {
 	x.s.inj.KeyCode("ControlLeft", false)
@@ -839,6 +846,9 @@ func (x *fileXfer) watchClipboard() {
 		if own {
 			continue
 		}
+		// Báo cho thiết bị biết clipboard của máy tính vừa đổi (bất kể dạng gì – chữ có định dạng, hình, file, dữ liệu riêng
+		// của ứng dụng): từ lúc này Ctrl+V phải dán đúng thứ đang có ở máy tính, không lấy clipboard của thiết bị đè lên.
+		x.reply(map[string]any{"op": "clipchg"})
 		if len(files) > 0 {
 			var out []fileEntry
 			platform.AsUser(func() error {

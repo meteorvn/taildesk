@@ -6,7 +6,7 @@ import { GamepadBridge } from './gamepad.js';
 import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize, localClip, saveBlobAs } from './files.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.5.2';
+const VERSION = '1.5.3';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -521,6 +521,8 @@ async function connect(h, opts = {}) {
   window.__xfer = xfer; // để kiểm thử tự động
   xfer.addEventListener('clipfiles', e => hostCopiedFiles(e.detail));
   xfer.addEventListener('clipimage', e => hostCopiedImage(e.detail));
+  xfer.addEventListener('clipchg', hostCopied);
+  clipState.reset();
   xfer.addEventListener('cliptext', e => hostCopiedText(e.detail));
 
   input = new InputController({
@@ -549,6 +551,7 @@ async function connect(h, opts = {}) {
     settings.keyMode = settings.keyMode === 'host' ? 'device' : 'host'; saveSettings();
     toast(settings.keyMode === 'host' ? 'Gửi từng phím: bộ gõ trên máy tính sẽ ghép dấu. Hãy để bàn phím của thiết bị ở tiếng Anh.' : 'Gửi chữ đã gõ xong: dùng bộ gõ của thiết bị.', 4500);
   };
+  keyboard.onCopyKey = () => hostCopied();
   keyboard.onPasteKey = () => {
     if (!session) return false;
     clearTimeout(pasteWait);
@@ -1221,7 +1224,31 @@ const sendFail = e => toast('Không gửi được: ' + e.message, 5000);
 // Trình duyệt đưa hình trong clipboard tới dưới dạng một file image/png tên "image.png" vừa được tạo. Chép ô Excel thì có cả
 // chữ lẫn hình như vậy → ưu tiên chữ.
 const isClipImage = f => /^image\//.test(f.type) && /^image\.\w+$/.test(f.name) && Date.now() - f.lastModified < 15000;
-document.addEventListener('paste', e => {
+
+// Bên nào chép SAU thì Ctrl+V dán thứ của bên đó. Trình duyệt không báo khi clipboard của thiết bị đổi, nên suy ra:
+//   - máy tính báo clipboard của nó vừa đổi (hoặc người dùng vừa bấm Ctrl+C/Ctrl+X trong phiên) → máy tính mới hơn;
+//   - cửa sổ TailDesk mất quyền nhập (người dùng sang ứng dụng khác trên thiết bị, có thể đã chép gì đó) → không chắc nữa,
+//     khi đó so nội dung: thứ đã gửi lên rồi, thứ vừa nhận từ máy tính, hay thứ đã thấy từ trước thì không gửi lại.
+// Khi máy tính mới hơn, Ctrl+V chỉ là phím Ctrl+V: clipboard của máy tính được giữ nguyên vẹn (định dạng, hình gốc, file).
+const clipState = {
+  hostNewer: false, pushed: '', stale: new Set(), hostText: null, hostImg: '',
+  reset() { this.hostNewer = false; this.pushed = ''; this.stale.clear(); this.hostText = null; this.hostImg = ''; },
+};
+function hostCopied() { clipState.hostNewer = true; clipState.pushed = ''; }
+window.addEventListener('blur', () => { clipState.hostNewer = false; });
+// Dấu nhận biết một hình: kích thước + màu thu nhỏ 8×8 (PNG bị trình duyệt nén lại nên không so byte được).
+async function imageSig(blob) {
+  try {
+    const bm = await createImageBitmap(blob), c = new OffscreenCanvas(8, 8), x = c.getContext('2d');
+    x.drawImage(bm, 0, 0, 8, 8);
+    return `${bm.width}x${bm.height}:${[...x.getImageData(0, 0, 8, 8).data].map(v => v >> 3).join('')}`;
+  } catch { return ''; }
+}
+const sendCtrlV = fromKey => {
+  if (fromKey) { session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); }
+  else { session.send(['k', 'ControlLeft', 1]); session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); session.send(['k', 'ControlLeft', 0]); }
+};
+document.addEventListener('paste', async e => {
   if (!session || !$('#sheet').classList.contains('hidden')) return;
   const fromKey = !!pasteWait;
   if (!fromKey && performance.now() - pasteLate < 1500) { e.preventDefault(); return; } // đã gửi Ctrl+V thay rồi
@@ -1230,25 +1257,36 @@ document.addEventListener('paste', e => {
   const files = [...(e.clipboardData?.files || [])];
   const t = e.clipboardData?.getData('text/plain');
   const shot = files.length === 1 && isClipImage(files[0]) ? files[0] : null;
-  if (files.length && !shot) {
+  const realFiles = files.length && !shot ? filesOf(files) : null;
+  const cs = clipState;
+  let sig = realFiles ? 'f:' + files.map(f => `${f.name}/${f.size}/${f.lastModified}`).join('|') : t ? 't:' + t : shot ? 'i:' + await imageSig(shot) : '';
+  // Clipboard của thiết bị không có gì mới so với máy tính → chỉ bấm Ctrl+V, máy tính dán thứ nó đang giữ.
+  const fromHost = (t && !realFiles && t === cs.hostText) || (shot && !t && sig === 'i:' + cs.hostImg);
+  if (!sig || cs.hostNewer || fromHost || sig === cs.pushed || cs.stale.has(sig)) {
+    if (sig && cs.hostNewer) cs.stale.add(sig);
+    return sendCtrlV(fromKey);
+  }
+  if (realFiles) {
     if (!filesReady()) return;
+    cs.pushed = sig;
     toast(`Đang gửi ${files.length} file sang máy tính để dán…`, 2500);
-    xfer.send(filesOf(files), 'clip').then(sendResult, sendFail);
+    xfer.send(realFiles, 'clip').then(sendResult, err => { cs.pushed = ''; sendFail(err); });
     return;
   }
-  if (shot && !t) {
-    if (!filesReady()) return;
-    if (!hello?.clipImg) return toast('Máy tính đang chạy TailDesk bản cũ – cập nhật lên 1.5.2 để dán hình', 5000);
-    xfer.send([{ file: shot, rel: 'image.png' }], 'img').then(r => { if (r && !r.ok) sendResult(r); }, sendFail);
-    return;
+  if (t) {
+    cs.pushed = sig;
+    session.send(['clip', t]);
+    return sendCtrlV(fromKey);
   }
-  if (t) session.send(['clip', t]);
-  if (fromKey) { session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); }
-  else { session.send(['k', 'ControlLeft', 1]); session.send(['k', 'KeyV', 1]); session.send(['k', 'KeyV', 0]); session.send(['k', 'ControlLeft', 0]); }
+  if (!filesReady()) return;
+  if (!hello?.clipImg) return toast('Máy tính đang chạy TailDesk bản cũ – cập nhật lên 1.5.2 để dán hình', 5000);
+  cs.pushed = sig;
+  xfer.send([{ file: shot, rel: 'image.png' }], 'img').then(r => { if (r && !r.ok) { cs.pushed = ''; sendResult(r); } }, err => { cs.pushed = ''; sendFail(err); });
 }, true);
 
 // Chữ vừa chép trên máy tính → chép luôn vào clipboard của thiết bị (khi cửa sổ TailDesk đang được dùng).
 async function hostCopiedText(text) {
+  hostCopied(); clipState.hostText = text;
   if (!document.hasFocus() || settings.clipSync === false) return;
   try { await navigator.clipboard.writeText(text); } catch {}
 }
@@ -1256,6 +1294,7 @@ async function hostCopiedText(text) {
 // Hình vừa chép trên máy tính (chụp màn hình, "Copy image"…) → đặt vào clipboard của thiết bị. Không đặt được (cửa sổ không
 // được chọn, trình duyệt không cho) thì hiện khay để bấm chép hoặc tải về.
 async function hostCopiedImage(blob) {
+  hostCopied(); clipState.hostImg = await imageSig(blob);
   if (settings.clipSync === false || !blob.size) return;
   const write = () => navigator.clipboard.write([new ClipboardItem({ 'image/png': blob })]);
   try {
@@ -1291,6 +1330,7 @@ const AUTO_CLIP_BYTES = 30 << 20;
 let localSetKey = '', localJob = 0;
 const clipKey = files => files.map(f => `${f.name}:${f.dir ? 'd' : f.size}`).join('|');
 function hostCopiedFiles(files) {
+  hostCopied();
   if (localClip.ok && clipKey(files) === localSetKey) return; // chính các file TailDesk vừa đặt vào clipboard máy này
   showHostClip(files);
   if (!localClip.ok || settings.clipSync === false) return;

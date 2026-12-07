@@ -947,7 +947,18 @@ func (s *Session) handle(data []byte) {
 	case "clip": // client gửi clipboard sang host
 		txt, _ := arg(1).(string)
 		s.lastClip.Store(txt)
+		// Máy tính đang giữ đúng đoạn chữ này rồi (vd vừa chép ở chính máy tính, kèm định dạng) → không ghi đè, kẻo mất
+		// định dạng, công thức… chỉ còn chữ trơn.
+		if txt != "" && platform.GetClipboard() == txt {
+			break
+		}
 		platform.SetClipboard(txt)
+		s.mu.Lock()
+		x := s.files
+		s.mu.Unlock()
+		if x != nil {
+			x.markOwn()
+		}
 	case "clipget": // client lấy clipboard của host
 		s.send("clip", platform.GetClipboard())
 	case "offer": // client bật camera/micro → thương lượng lại

@@ -57,6 +57,7 @@ export class FileXfer extends EventTarget {
       case 'saved': return;
       case 'meta': return this.downs.get(m.id)?.meta(m);
       case 'end': return this.downs.get(m.id)?.end(m);
+      case 'clipchg': return this.dispatchEvent(new Event('clipchg'));
       case 'clipfiles': return this.dispatchEvent(new CustomEvent('clipfiles', { detail: m.files }));
       case 'clipimg': { // máy tính vừa chép một hình → nhận các gói rồi báo cho ứng dụng đặt vào clipboard của thiết bị
         if (this.imgId) this.downs.delete(this.imgId);
