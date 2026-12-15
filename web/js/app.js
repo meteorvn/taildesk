@@ -6,7 +6,7 @@ import { GamepadBridge } from './gamepad.js';
 import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize, localClip, saveBlobAs } from './files.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.5.3';
+const VERSION = '1.5.4';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -1252,6 +1252,9 @@ document.addEventListener('paste', async e => {
   if (!session || !$('#sheet').classList.contains('hidden')) return;
   const fromKey = !!pasteWait;
   if (!fromKey && performance.now() - pasteLate < 1500) { e.preventDefault(); return; } // đã gửi Ctrl+V thay rồi
+  // Linux/ChromeOS: bấm nút giữa chuột làm trình duyệt "dán vùng chọn" → không phải người dùng muốn dán, bỏ qua
+  // (nếu không, giữ nút giữa để Pan trong AutoCAD sẽ thành lệnh dán).
+  if (!fromKey && input && (input.held & 4 || performance.now() - (input.midAt || 0) < 1000)) { e.preventDefault(); return; }
   clearTimeout(pasteWait); pasteWait = 0;
   e.preventDefault();
   const files = [...(e.clipboardData?.files || [])];

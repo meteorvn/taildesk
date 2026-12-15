@@ -298,7 +298,7 @@ export class InputController {
     on(st, 'pointerdown', e => this.pointerDown(e));
     on(st, 'pointermove', e => this.pointerMove(e));
     on(st, 'pointerrawupdate', e => {
-      if (e.pointerType === 'mouse') { this.rawAt = now(); this.mouseMove(e); }
+      if (e.pointerType === 'mouse') { this.rawAt = now(); if (e.buttons !== undefined && (e.buttons & 31) !== (this.held || 0) && (this.held || 0)) this.syncButtons(e.buttons); this.mouseMove(e); }
       // Bút: gửi ngay từng điểm khi phần cứng báo, không chờ gom theo khung hình màn hình (nhanh hơn tới ~1 khung hình).
       else if (e.pointerType === 'pen') { this.penRawAt = now(); this.penEvent(e, e.buttons & 1 || e.pressure > 0 ? 'move' : 'hover'); }
     });
@@ -307,6 +307,12 @@ export class InputController {
     on(st, 'pointerleave', e => { if (e.pointerType === 'pen') this.pen('leave', e); });
     on(st, 'wheel', e => this.wheel(e), { passive: false });
     on(st, 'contextmenu', e => e.preventDefault());
+    // Chặn việc trình duyệt tự làm khi bấm nút giữa/nút phụ: dán vùng chọn (Linux, ChromeOS), cuộn tự động (Windows),
+    // mở liên kết ở thẻ mới, lùi/tiến trang. Các nút này chỉ được chuyển sang máy tính.
+    for (const ev of ['mousedown', 'mouseup', 'auxclick', 'click', 'dblclick'])
+      on(st, ev, e => { if (e.button !== 0 || ev === 'auxclick') e.preventDefault(); if (e.button === 1) this.midAt = now(); });
+    // Rời cửa sổ khi đang giữ nút (Alt+Tab, hộp thoại…) → nhả hết, không để nút kẹt ở máy tính.
+    on(window, 'blur', () => this.syncButtons(0));
     on(document, 'pointerlockchange', () => {
       this.locked = document.pointerLockElement === st;
       this.updateLocalCursorStyle(); this.renderCursor();
@@ -343,8 +349,22 @@ export class InputController {
     this.setInputType('mouse');
     try { this.stage.setPointerCapture(e.pointerId); } catch {}
     if (!this.locked) { const p = this.toNorm(e.clientX, e.clientY); this.moveAbs(p.x, p.y); }
-    this.button(e.button, true);
+    this.syncButtons(e.buttons);
     this.lastTapTime = now();
+  }
+  // Đồng bộ trạng thái các nút chuột với máy tính theo e.buttons (bit: 1 trái, 2 phải, 4 giữa, 8 lùi, 16 tiến).
+  // Trình duyệt chỉ báo pointerdown cho nút ĐẦU TIÊN được bấm và pointerup khi nút CUỐI CÙNG được nhả; bấm/nhả thêm nút khác
+  // trong lúc đang giữ một nút (vd đang giữ nút giữa để Pan rồi chạm nút trái/phải) chỉ tới dưới dạng pointermove. Nếu chỉ
+  // dựa vào pointerdown/up thì máy tính nhận sai nút: nút giữa bị kẹt, hoặc nhận "nhả nút phải" dù chưa hề bấm.
+  syncButtons(mask) {
+    mask &= 31;
+    const prev = this.held || 0;
+    if (mask === prev) return;
+    if ((mask ^ prev) & 4) this.midAt = now();
+    const map = [0, 2, 1, 3, 4]; // vị trí bit → mã nút gửi sang máy tính
+    for (let i = 0; i < 5; i++) if ((prev ^ mask) & (1 << i) && !(mask & (1 << i))) this.button(map[i], false); // nhả trước
+    for (let i = 0; i < 5; i++) if ((prev ^ mask) & (1 << i) && (mask & (1 << i))) this.button(map[i], true);
+    this.held = mask;
   }
   pointerMove(e) {
     if (e.pointerType === 'pen') {
@@ -353,6 +373,7 @@ export class InputController {
     }
     if (e.pointerType === 'touch') return this.touchMove(e);
     this.setInputType('mouse');
+    this.syncButtons(e.buttons); // bấm/nhả thêm nút trong lúc đang giữ nút khác
     if (now() - this.rawAt < 250) return; // vừa xử lý ở pointerrawupdate
     if (this.locked) {
       let dx = 0, dy = 0;
@@ -371,7 +392,7 @@ export class InputController {
   pointerUp(e, cancel) {
     if (e.pointerType === 'pen') return this.penEvent(e, cancel ? 'leave' : 'up');
     if (e.pointerType === 'touch') return this.touchUp(e, cancel);
-    this.button(e.button, false);
+    this.syncButtons(cancel ? 0 : e.buttons);
   }
   wheel(e) {
     e.preventDefault();

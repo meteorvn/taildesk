@@ -73,8 +73,15 @@ type Injector struct{}
 func NewInjector() *Injector       { return &Injector{} }
 func (*Injector) MoveAbs(int, int) {}
 func (*Injector) MoveRel(int, int) {}
-func (*Injector) Button(int, bool) {}
-func (*Injector) Wheel(int, int)   {}
+func (*Injector) Button(b int, down bool) { // chạy thử: ghi lại nút chuột để kiểm tra (buttons.log)
+	if testDir() != "" {
+		if f, err := os.OpenFile(filepath.Join(testDir(), "buttons.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
+			fmt.Fprintf(f, "%d%v ", b, map[bool]string{true: "+", false: "-"}[down])
+			f.Close()
+		}
+	}
+}
+func (*Injector) Wheel(int, int) {}
 func (*Injector) KeyCode(code string, down bool) { // chạy thử: ghi lại phím để kiểm tra (keys.log)
 	if testDir() != "" {
 		if f, err := os.OpenFile(filepath.Join(testDir(), "keys.log"), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o644); err == nil {
