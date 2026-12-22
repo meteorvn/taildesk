@@ -1,12 +1,13 @@
 // TailDesk – giao diện client (web, NAS, Android, Chromebook)
 import * as api from './api.js';
+import { einkDevice } from './input.js';
 import { Session, decodableCodecs, slowCodecs, markSlowCodec, clearSlowCodecs, chroma444 } from './session.js';
 import { InputController, KeyboardController } from './input.js';
 import { GamepadBridge } from './gamepad.js';
 import { FileXfer, bindPanel, dropEntries, filesOf, fmtSize, localClip, saveBlobAs } from './files.js';
 
 const $ = s => document.querySelector(s);
-const VERSION = '1.5.4';
+const VERSION = '1.5.5';
 const isTouch = matchMedia('(pointer: coarse)').matches || navigator.maxTouchPoints > 0;
 document.body.classList.toggle('touch', isTouch);
 if ((matchMedia('(any-pointer: fine)').matches && !/Android/.test(navigator.userAgent)) || window.TailDeskNative?.hasMouse?.()) document.body.classList.add('has-mouse');
@@ -359,7 +360,12 @@ async function settingsSheet() {
     <label class="switch"><span>Tự chỉnh bitrate theo mạng<small>Bitrate đã chọn là mức tối đa. Khi mạng nghẽn (mất gói, trễ tăng), máy tính tự hạ bitrate – kèm khung hình/giây và độ phân giải nếu cần – rồi tăng lại khi mạng thông thoáng. Nên bật khi dùng qua Internet.</small></span><input type="checkbox" name="abr" ${settings.abr !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Thử truyền trực tiếp khi Tailscale phải đi vòng<small>Thử gửi hình/tiếng thẳng qua Internet ngoài Tailscale (bắt tay vẫn qua Tailscale). Thường KHÔNG thông: Tailscale đi vòng nghĩa là mạng hai phía đều chặn kiểu nối thẳng này, và mỗi lần thử làm kết nối chậm thêm 7 giây. Cách hiệu quả là mở cổng UDP 41641 trên router của máy tính (xem Thông số khi đang đi vòng).</small></span><input type="checkbox" name="direct" ${settings.direct !== false ? 'checked' : ''}></label>
     <label class="switch"><span>Tự giảm tải khi thiết bị giải mã không kịp<small>Nếu hình giật vì thiết bị này xử lý chưa kịp, tự hạ dần độ phân giải rồi số khung hình/giây. Không áp dụng khi nghẽn ở máy tính hay mạng.</small></span><input type="checkbox" name="autoAdapt" ${settings.autoAdapt !== false ? 'checked' : ''}></label>
-    <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay một nét mờ tại đầu bút trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
+    <label class="switch"><span>Vệt bút tức thời<small>Vẽ ngay nét bút tại chỗ trong lúc chờ nét thật từ máy tính về. Tắt nếu thấy vướng mắt.</small></span><input type="checkbox" name="penTrail" ${settings.penTrail !== false ? 'checked' : ''}></label>
+    <div class="field"><label>Kiểu vệt bút</label>${seg('penTrailStyle', [['auto', 'Tự động'], ['fade', 'Mờ dần (màn hình thường)'], ['eink', 'Nét đậm, giữ lâu (e-ink)']], settings.penTrailStyle || 'auto')}
+      <div class="hint">Màn hình mực điện tử (Onyx Boox…) đổi hình chậm và không hiện được nét mờ: kiểu e-ink vẽ nét đậm, không làm mờ, giữ nét cho tới khi nét thật kịp về rồi mới xoá. Tự động: nhận ra máy e-ink${einkDevice() ? ' – <b>máy này là e-ink</b>' : ''}.</div></div>
+    <div class="field"><label>Giữ vệt bút (kiểu e-ink)</label>${seg('penTrailHold', [['auto', 'Tự động'], ['600', '0,6 giây'], ['1200', '1,2 giây'], ['2500', '2,5 giây']], String(settings.penTrailHold || 'auto'))}
+      <div class="hint">Vệt biến mất trước khi nét thật hiện → tăng lên. Vệt nằm đè lên nét thật quá lâu → giảm xuống.</div></div>
+    <div class="field"><label>Màu vệt bút (kiểu e-ink)</label>${seg('penTrailColor', [['#000000', 'Đen'], ['#1d4ed8', 'Xanh'], ['#dc2626', 'Đỏ'], ['#ffffff', 'Trắng']], settings.penTrailColor || '#000000')}</div>
     <div class="field"><label>Tốc độ con trỏ (Touchpad)</label><div class="range-row"><input type="range" name="touchpadSpeed" min="0.5" max="3" step="0.1" value="${settings.touchpadSpeed}"><output>${settings.touchpadSpeed}×</output></div></div>
     <div class="field"><label>Âm thanh phát ở</label>${seg('audioOut', AUDIO_OUT, settings.audioOut)}
       <div class="hint">“Thiết bị này”: tắt tiếng loa máy tính trong lúc điều khiển. “Máy tính”: không truyền âm thanh.</div></div>

@@ -2,6 +2,11 @@
 
 const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 const now = () => performance.now();
+// Máy dùng màn hình mực điện tử (Onyx Boox, Kindle, Bigme, Meebook, Supernote…): đổi hình chậm, không hiện được nét mờ.
+export const einkDevice = () => {
+  try { if (matchMedia('(update: slow)').matches) return true; } catch {}
+  return /\b(ONYX|BOOX|Nova ?\d|NoteAir|Note ?Air|MaxLumi|Poke ?\d|Leaf ?\d|Palma|TabUltra|Tab ?Ultra|GoColor|Kindle|Bigme|Meebook|Likebook|Supernote|reMarkable|InkPad|PocketBook|Hisense A\d)/i.test(navigator.userAgent);
+};
 
 // Hình con trỏ Windows chuẩn (vẽ lại bằng SVG) cho các con trỏ hệ thống.
 const svgCursor = (body, hx, hy, w = 24, h = 24) => ({
@@ -411,6 +416,7 @@ export class InputController {
       const p = this.toNorm(e.clientX, e.clientY);
       this.moveAbs(p.x, p.y);
       if (phase === 'down') this.button(0, true);
+      if (phase === 'down' || (phase === 'move' && (e.buttons & 1))) this.trailPoint(e.clientX, e.clientY, e.pressure || 0.5, phase === 'down');
       if (phase === 'up' || phase === 'leave') this.button(0, false);
       return;
     }
@@ -432,17 +438,71 @@ export class InputController {
 
   // Vệt bút tức thời: vẽ ngay nét bút tại chỗ, rồi mờ dần đúng lúc nét thật từ máy tính về tới.
   // Hình từ máy tính luôn về chậm vài chục mili giây; vệt này lấp khoảng trống đó để tay không phải "chờ mực".
+  // Kiểu e-ink: nét đậm, không mờ dần, vẽ ngay từng đoạn (không chờ khung hình, không vẽ lại cả lớp), giữ tới khi nét thật
+  // kịp về rồi xoá một lần. Màn hình mực điện tử đổi hình mất 100–300 ms và không hiện được các mức mờ, nên kiểu mờ dần
+  // (nét nhạt, tắt sau ≤ 350 ms) trên đó gần như không thấy gì.
+  get einkTrail() {
+    const st = this.settings.penTrailStyle || 'auto';
+    return st === 'eink' || (st === 'auto' && (this._eink ??= einkDevice()));
+  }
   trailPoint(cx, cy, pressure, start) {
     if (this.settings.penTrail === false) return;
     if (!this.trail) {
       const cv = document.createElement('canvas');
       cv.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:4';
       this.stage.appendChild(cv);
-      this.trail = { cv, ctx: cv.getContext('2d'), pts: [], raf: 0 };
+      // desynchronized: trình duyệt được vẽ lớp này ra màn hình sớm nhất có thể (bớt một khung hình chờ) nếu máy hỗ trợ.
+      this.trail = { cv, ctx: cv.getContext('2d', { desynchronized: true }), pts: [], raf: 0, timer: 0 };
     }
-    const r = this.stage.getBoundingClientRect();
-    this.trail.pts.push({ x: cx - r.left, y: cy - r.top, w: 1 + pressure * 3.5, t: now(), start });
-    if (!this.trail.raf) this.trail.raf = requestAnimationFrame(() => this.drawTrail());
+    const tr = this.trail, r = this.stage.getBoundingClientRect();
+    const pt = { x: cx - r.left, y: cy - r.top, w: 1 + pressure * 3.5, t: now(), start };
+    if (!this.einkTrail) {
+      tr.pts.push(pt);
+      if (!tr.raf) tr.raf = requestAnimationFrame(() => this.drawTrail());
+      return;
+    }
+    this.fitTrail();
+    pt.w = 1.6 + pressure * 2.6;
+    const prev = tr.pts[tr.pts.length - 1];
+    tr.pts.push(pt);
+    this.inkSeg(start ? null : prev, pt);
+    if (!tr.timer) tr.timer = setInterval(() => this.sweepTrail(), 200);
+  }
+  fitTrail() {
+    const { cv, ctx } = this.trail, dpr = window.devicePixelRatio || 1;
+    const w = Math.round(cv.clientWidth * dpr), h = Math.round(cv.clientHeight * dpr);
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; this.trail.dirty = true; }
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  }
+  inkSeg(a, b) {
+    const ctx = this.trail.ctx;
+    ctx.globalAlpha = 1; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+    ctx.strokeStyle = ctx.fillStyle = this.settings.penTrailColor || '#000000';
+    if (!a) { ctx.beginPath(); ctx.arc(b.x, b.y, b.w / 2, 0, 6.2832); ctx.fill(); return; }
+    ctx.lineWidth = b.w;
+    ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+  }
+  // Thời gian giữ vệt kiểu e-ink: độ trễ của hình + thời gian màn hình e-ink đổi hình, hoặc số người dùng chọn.
+  trailHold() {
+    const h = +this.settings.penTrailHold;
+    return h > 0 ? h : Math.min(3000, Math.max(700, (this.getLatency?.() || 120) + 600));
+  }
+  // Xoá các đoạn đã đủ lâu. Chỉ xoá khi bút đã nhấc hoặc đã có khá nhiều đoạn cũ: mỗi lần xoá phải vẽ lại cả lớp, và trên
+  // e-ink càng ít lần đổi hình càng đỡ nháy.
+  sweepTrail() {
+    const tr = this.trail; if (!tr) return;
+    const t = now(), hold = this.trailHold();
+    let n = 0;
+    while (n < tr.pts.length && t - tr.pts[n].t > hold) n++;
+    const idle = tr.pts.length && t - tr.pts[tr.pts.length - 1].t > 150; // bút đang nghỉ/đã nhấc
+    if (!n || (!idle && n < 24)) return;
+    const keep = tr.pts.slice(n);
+    if (keep.length) keep[0] = { ...keep[0], start: true };
+    tr.pts = keep;
+    this.fitTrail();
+    tr.ctx.clearRect(0, 0, tr.cv.clientWidth, tr.cv.clientHeight);
+    for (let i = 0; i < keep.length; i++) this.inkSeg(keep[i].start ? null : keep[i - 1], keep[i]);
+    if (!keep.length) { clearInterval(tr.timer); tr.timer = 0; }
   }
   drawTrail() {
     const tr = this.trail; if (!tr) return;

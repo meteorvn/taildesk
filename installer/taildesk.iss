@@ -5,7 +5,7 @@
 ; =====================================================================
 
 #define AppName      "TailDesk"
-#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.5.4" : GetEnv("TAILDESK_VERSION")
+#define AppVersion   GetEnv("TAILDESK_VERSION") == "" ? "1.5.5" : GetEnv("TAILDESK_VERSION")
 #define AppPublisher "TailDesk"
 #define AppExe       "taildesk.exe"
 #define TaskName     "TailDesk Host"
